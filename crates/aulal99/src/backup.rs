@@ -16,40 +16,10 @@ use serde::{Deserialize, Serialize};
 
 /// Every settings area as raw bytes, so that unknown fields survive.
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Backup {
+struct Backup {
     format: u32,
     /// Area name to its bytes in hex.
     areas: BTreeMap<String, String>,
-}
-
-impl Backup {
-    /// One area's bytes, if the backup holds it intact.
-    pub fn area(&self, name: &str) -> Option<Vec<u8>> {
-        let (pairs, []) = self.areas.get(name)?.as_bytes().as_chunks::<2>() else {
-            return None;
-        };
-        pairs
-            .iter()
-            .map(|pair| u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok())
-            .collect()
-    }
-}
-
-#[cfg(test)]
-impl Backup {
-    pub fn for_test(areas: &[(&str, usize)]) -> Self {
-        let areas = areas
-            .iter()
-            .map(|(name, len)| ((*name).to_owned(), "00".repeat(*len)))
-            .collect();
-        Self { format: 1, areas }
-    }
-
-    pub fn set_for_test(&mut self, name: &str, at: usize, value: u8) {
-        if let Some(text) = self.areas.get_mut(name) {
-            text.replace_range(at * 2..at * 2 + 2, &hex(&[value]));
-        }
-    }
 }
 
 /// Reads every area twice and saves it, refusing if the two reads differ.
@@ -65,7 +35,7 @@ pub fn save(file: &Path) -> Result<()> {
     let mut out = File::create_new(file).with_context(|| format!("creating {}", file.display()))?;
     out.write_all(serde_json::to_string_pretty(&first)?.as_bytes())?;
     out.sync_all()?;
-    println!("Saved {} areas to {}", first.areas.len(), file.display());
+    say!("Saved {} areas to {}", first.areas.len(), file.display());
     Ok(())
 }
 
@@ -101,8 +71,6 @@ mod tests {
         assert_eq!(backup.areas["lighting"], "0bff00");
         let text = serde_json::to_string(&backup).unwrap();
         assert_eq!(serde_json::from_str::<Backup>(&text).unwrap(), backup);
-        assert_eq!(backup.area("lighting"), Some(vec![0x0B, 0xFF, 0x00]));
-        assert_eq!(backup.area("keymap"), None);
     }
 
     #[test]

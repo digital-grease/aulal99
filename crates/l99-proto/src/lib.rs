@@ -10,17 +10,21 @@
 //! - [`dongle`]: 32-byte reports to the 2.4G receiver (`05AC:024F`).
 //! - [`screen`]: serial frames to the touchscreen (`EEEF:268A`, cable only).
 //!
-//! [`tables`] builds the keymap, colour and macro tables that the first two share.
+//! [`change`] describes changes independently of the channel, and [`tables`] builds the keymap, colour and macro tables that the first two share.
 //!
 //! See `docs/SOURCES.md` for where each format was first documented.
 
 pub mod cable;
+pub mod change;
 pub mod dongle;
 pub mod screen;
 pub mod tables;
 
 /// Marks the end of a data block on both keyboard channels.
 pub const TRAILER: [u8; 2] = [0xAA, 0x55];
+
+/// The meaningful part of a one-block change.
+pub const BLOCK_LEN: usize = 14;
 
 /// Size of the keymap and per-key colour tables.
 pub const TABLE_LEN: usize = 576;

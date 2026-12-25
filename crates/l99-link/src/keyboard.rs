@@ -7,7 +7,8 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
-use l99_proto::cable::{self, Area, REPORT_LEN, Report};
+use l99_proto::cable::{self, Area, REPORT_LEN, Report, Step};
+use l99_proto::change::Change;
 use l99_proto::dongle::{self, PACKET_LEN, Packet};
 
 use crate::LinkError;
@@ -20,6 +21,8 @@ const INTERFACE: i32 = 3;
 /// The vendor driver leaves this long between reports on the cable.
 const CABLE_GAP: Duration = Duration::from_millis(35);
 const READ_ATTEMPTS: usize = 3;
+/// How often a dongle packet is sent before giving up on it.
+const DONGLE_ATTEMPTS: usize = 3;
 const DONGLE_GAP: Duration = Duration::from_millis(5);
 const DONGLE_WAIT: Duration = Duration::from_millis(500);
 
@@ -30,6 +33,48 @@ fn open((vendor, product): (u16, u16), what: &'static str) -> Result<HidDevice, 
         .find(|d| (d.vendor_id(), d.product_id(), d.interface_number()) == (vendor, product, INTERFACE))
         .ok_or(LinkError::NotFound(what))?;
     Ok(info.open_device(&api)?)
+}
+
+/// The keyboard, however it is connected.
+pub enum Keyboard {
+    /// In wired mode.
+    Cable(Cable),
+    /// On 2.4G, and answering.
+    Dongle(Dongle),
+}
+
+impl Keyboard {
+    /// Finds the keyboard. It is in one mode at a time, so there is at most
+    /// one way to reach it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the keyboard is in neither mode, asleep or switched off.
+    pub fn open() -> Result<Self, LinkError> {
+        match Cable::open() {
+            Err(LinkError::NotFound(_)) => {}
+            other => return other.map(Self::Cable),
+        }
+        let dongle = Dongle::open().map_err(|e| match e {
+            LinkError::NotFound(_) => LinkError::NotFound("keyboard, on the cable or the 2.4G dongle"),
+            other => other,
+        })?;
+        dongle.battery()?;
+        Ok(Self::Dongle(dongle))
+    }
+
+    /// Makes one change.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the keyboard refuses or stops answering. The change may then
+    /// be half made; making it again is safe.
+    pub fn apply(&self, change: &Change) -> Result<(), LinkError> {
+        match self {
+            Self::Cable(cable) => cable.write_all(change.name(), &change.cable()),
+            Self::Dongle(dongle) => dongle.write_all(change.name(), &change.dongle()),
+        }
+    }
 }
 
 /// The keyboard in wired mode.
@@ -99,6 +144,24 @@ impl Cable {
         })
     }
 
+    fn write_all(&self, what: &'static str, steps: &[Step]) -> Result<(), LinkError> {
+        for step in steps {
+            self.write(&step.report)?;
+            if !step.acked {
+                continue;
+            }
+            let reply = self.receive()?;
+            if !cable::is_ack(&reply, step.report[1]) {
+                let source = l99_proto::ReplyError::Unexpected(reply[..8].to_vec());
+                return Err(LinkError::Reply {
+                    what: what.into(),
+                    source,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn write(&self, report: &Report) -> Result<(), LinkError> {
         sleep(CABLE_GAP);
         // The channel has no report IDs, which hidraw expects as a leading 0.
@@ -135,27 +198,42 @@ impl Dongle {
     ///
     /// # Errors
     ///
-    /// Fails with [`LinkError::NoAnswer`] when the keyboard is not listening
+    /// Fails with [`LinkError::Asleep`] when the keyboard is not listening
     /// on 2.4G.
     pub fn battery(&self) -> Result<u8, LinkError> {
         self.send(&dongle::hello())?;
         let query = dongle::battery_query();
-        let reply = self
-            .send(&query)?
-            .ok_or_else(|| LinkError::NoAnswer("battery query".into()))?;
+        let reply = self.send(&query)?.ok_or(LinkError::Asleep)?;
         dongle::battery_percent(&reply).map_err(|source| LinkError::Reply {
             what: "battery query".into(),
             source,
         })
     }
 
+    /// Sends every packet until the keyboard echoes it. Repeating one is safe,
+    /// because each states its own position in the table.
+    fn write_all(&self, what: &'static str, packets: &[Packet]) -> Result<(), LinkError> {
+        for (index, packet) in packets.iter().enumerate() {
+            let mut answered = false;
+            for _ in 0..DONGLE_ATTEMPTS {
+                answered = self.send(packet)?.is_some();
+                if answered {
+                    break;
+                }
+            }
+            if !answered {
+                return Err(LinkError::Incomplete {
+                    what,
+                    packet: index + 1,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Sends a packet and returns the reply that echoes its header, if one
-    /// comes. Some commands are known to work without one.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the dongle cannot be written to or read from.
-    pub fn send(&self, packet: &Packet) -> Result<Option<Packet>, LinkError> {
+    /// comes.
+    fn send(&self, packet: &Packet) -> Result<Option<Packet>, LinkError> {
         let mut buffer = [0; PACKET_LEN + 1];
         while self.0.read_timeout(&mut buffer, 0)? > 0 {}
         buffer = [0; PACKET_LEN + 1];

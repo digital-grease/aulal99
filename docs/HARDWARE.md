@@ -2,19 +2,27 @@
 
 Tested on one L99 with keyboard firmware 1.06, on 2026-12-25.
 
-## Over the 2.4G dongle
+## Settings, over the 2.4G dongle and the cable
 
-| Feature | Command | Result |
-|---|---|---|
-| Battery level | `20 01` | Works |
-| Lighting effect | `05` | Works, seen on the keys |
-| Per-key colours | `05` with effect `80`, then `14` | Works, seen on the keys |
-| Key remap | `10` | Works, by typing |
-| Fn layer remap | `12` | Works, by typing |
-| Macros | `09` | Works, by typing |
-| Response time | `07` | Works, read back over the cable |
-| Sleep timer, key locks | `07` | Not tested. They share the response time packet |
-| Clock, stats, music | `0C`, `0B` | Not tested here. gregbrunk confirmed them on another L99 |
+| Feature | Dongle | Cable | Result |
+|---|---|---|---|
+| Lighting effect | `05` | `13` | Works on both |
+| Per-key colours | `05` with effect `80`, then `14` | `13`, then `23` | Works on both |
+| Key remap: keys, combinations, media, macros | `10` | `11` | Works on both |
+| Fn layer remap | `12` | `27` | Works on both, except Fn+Up and Fn+Down |
+| Macros | `09` | `19`, `15` | Works on both |
+| Response time | `07` | `17` | Works on both, read back |
+| Clock | `0C` | `28` | Works over the dongle; acknowledged on the cable |
+| Battery level | `20 01` | none | Works |
+
+- **Fn+Up and Fn+Down** can be given an action, and the keyboard stores it, but
+  pressing them does nothing. A letter and a media key both failed there, and
+  both work on other keys. Fn+Left and Fn+Right have not been tried.
+- **Not tested:** sleep timer and key locks (they share the response time
+  packet), and most lighting effects. CPU and GPU stats and music were
+  confirmed by gregbrunk on another L99.
+- The same profile sent over the dongle and over the cable leaves the same
+  keymaps, colours and lighting on the keyboard.
 
 The keyboard echoes the header of every packet it receives. The echo shows
 that a packet arrived, not that it had an effect.

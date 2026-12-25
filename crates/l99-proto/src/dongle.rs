@@ -7,7 +7,7 @@
 //! where the checksum is the sum of the first 31 bytes. There are no
 //! transactions. Tables are split over several packets with a rising index.
 
-use crate::{ReplyError, TABLE_LEN, TRAILER};
+use crate::{BLOCK_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every packet, without the report ID.
 pub const PACKET_LEN: usize = 32;
@@ -65,7 +65,7 @@ pub fn battery_percent(reply: &[u8]) -> Result<u8, ReplyError> {
 /// A one-packet command. It carries the first 14 bytes of the matching wired
 /// data block, followed by the trailer.
 #[must_use]
-pub fn short(command: Command, block: &[u8; 14]) -> Packet {
+pub fn short(command: Command, block: &[u8; BLOCK_LEN]) -> Packet {
     let mut data = [0; 16];
     data[..14].copy_from_slice(block);
     data[14..].copy_from_slice(&TRAILER);

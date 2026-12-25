@@ -3,19 +3,33 @@
 
 //! Command line tool for the AULA L99 keyboard and touchscreen.
 
+/// Prints a line, and carries on if nobody is reading, as with `| head`.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
 mod backup;
-mod wireless_test;
+mod edit;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::builder::PossibleValuesParser;
+use clap::{Args, Parser, Subcommand};
 use l99_link::{Cable, Dongle, LinkError, Screen};
+use l99_profile::{Action, Color, Effect, Key};
 use l99_proto::screen;
 
+/// Control the AULA L99 keyboard over its cable or the 2.4G dongle.
+///
+/// Your settings live in a profile file, and changing one sends it to the
+/// keyboard. Keys changed with other software are replaced by the profile's.
 #[derive(Parser)]
-#[command(version, about)]
-struct Args {
+#[command(version)]
+struct Cli {
     #[command(subcommand)]
     command: Command,
 }
@@ -24,38 +38,207 @@ struct Args {
 enum Command {
     /// Show what is connected. Changes nothing.
     Status,
-    /// Save the keyboard's settings to a file. Needs the cable; changes nothing.
+    /// Set the lighting effect.
+    Light(Light),
+    /// Set colours for single keys, such as w=ff0000 a=00ff00.
+    Colors {
+        /// KEY=COLOR pairs.
+        #[arg(value_parser = pair::<Color>, value_name = "KEY=COLOR", required_unless_present_any = ["all", "clear"])]
+        keys: Vec<(Key, Color)>,
+        /// Start with every key in this colour.
+        #[arg(long)]
+        all: Option<Color>,
+        /// Start with every key dark.
+        #[arg(long, conflicts_with = "all")]
+        clear: bool,
+    },
+    /// Change what keys do, such as capslock=esc pause=media:play.
+    ///
+    /// Actions: a key (x), a combination (ctrl+shift+t), media:NAME with play,
+    /// stop, next, previous, mute, volume-up or volume-down, macro:NAME, off,
+    /// or default for the key's normal function.
+    Remap {
+        /// KEY=ACTION pairs.
+        #[arg(value_parser = pair::<Remap>, value_name = "KEY=ACTION", required_unless_present = "reset")]
+        keys: Vec<(Key, Remap)>,
+        /// Change what the keys do while Fn is held.
+        #[arg(long = "fn")]
+        fn_layer: bool,
+        /// Start with every key on this layer at its default.
+        #[arg(long)]
+        reset: bool,
+    },
+    /// Store macros on the keyboard. Bind one with: remap KEY=macro:NAME.
+    #[command(subcommand)]
+    Macro(Macro),
+    /// Set the sleep timer, response time and key locks.
+    Settings(Settings),
+    /// Set the keyboard's clock to this computer's time.
+    Clock,
+    /// Send the whole active profile to the keyboard.
+    Apply,
+    /// Manage profiles.
+    #[command(subcommand)]
+    Profile(Profiles),
+    /// Save the keyboard's raw settings to a file. Needs the cable; changes nothing.
     Backup {
         /// Where to write it. An existing file is never overwritten.
         file: PathBuf,
     },
-    /// Try one unproven command over the 2.4G dongle. CHANGES THE KEYBOARD.
-    #[command(hide = true)]
-    WirelessTest {
-        /// The change to make.
-        test: wireless_test::Test,
-        /// A backup taken with `aulal99 backup`.
-        #[arg(long)]
-        backup: PathBuf,
+}
+
+#[derive(Args)]
+struct Light {
+    /// The effect. custom shows the colours set with `aulal99 colors`.
+    #[arg(value_parser = PossibleValuesParser::new(Effect::names()))]
+    effect: String,
+    /// Its colour, such as ff8800.
+    #[arg(long)]
+    color: Option<Color>,
+    /// Let the effect choose its own colours.
+    #[arg(long, conflicts_with = "color")]
+    rainbow: bool,
+    /// 0 to 5.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5))]
+    brightness: Option<u8>,
+    /// 0 to 5.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5))]
+    speed: Option<u8>,
+    /// 0 to 3. What it means depends on the effect.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=3))]
+    direction: Option<u8>,
+}
+
+#[derive(Subcommand)]
+enum Macro {
+    /// Define a macro as key steps, such as "ctrl+c 50ms ctrl+v".
+    ///
+    /// x taps a key, +x presses it, -x releases it, 50ms waits.
+    Set {
+        /// Its name.
+        name: String,
+        /// The steps.
+        #[arg(allow_hyphen_values = true)]
+        steps: String,
+    },
+    /// Define a macro that types text on a US layout. It is stored unencrypted:
+    /// do not use it for passwords.
+    Type {
+        /// Its name.
+        name: String,
+        /// The text.
+        #[arg(allow_hyphen_values = true)]
+        text: String,
+    },
+    /// Remove a macro.
+    Remove {
+        /// Its name.
+        name: String,
     },
 }
 
-fn main() -> Result<()> {
-    match Args::parse().command {
-        Command::Status => {
-            status();
-            Ok(())
+#[derive(Args)]
+#[group(required = true, multiple = true)]
+struct Settings {
+    /// When to sleep: never, 1m, 5m or 30m.
+    #[arg(long, value_parser = ["never", "1m", "5m", "30m"])]
+    sleep: Option<String>,
+    /// Response level, 1 (fastest) to 5. Raise it if keys register twice.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=5))]
+    response: Option<u8>,
+    /// Ignore the Super key.
+    #[arg(long, value_name = "true|false")]
+    lock_super: Option<bool>,
+    /// Ignore Alt+F4.
+    #[arg(long, value_name = "true|false")]
+    lock_alt_f4: Option<bool>,
+    /// Ignore Alt+Tab.
+    #[arg(long, value_name = "true|false")]
+    lock_alt_tab: Option<bool>,
+    /// Make Fn switch layers when pressed, instead of while held.
+    #[arg(long, value_name = "true|false")]
+    fn_toggles: Option<bool>,
+}
+
+#[derive(Subcommand)]
+enum Profiles {
+    /// List profiles and show which one is active.
+    List,
+    /// Print a profile, or the active one.
+    Show {
+        /// Its name.
+        name: Option<String>,
+    },
+    /// Send a profile to the keyboard and make it the active one.
+    Use {
+        /// Its name.
+        name: String,
+    },
+    /// Copy the active profile to a new one.
+    Copy {
+        /// The new profile's name.
+        name: String,
+    },
+}
+
+/// A new action for a key, or its default.
+#[derive(Clone)]
+struct Remap(Option<Action>);
+
+impl std::str::FromStr for Remap {
+    type Err = l99_profile::ProfileError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "default" {
+            Ok(Self(None))
+        } else {
+            text.parse().map(|a| Self(Some(a)))
         }
-        Command::Backup { file } => backup::save(&file),
-        Command::WirelessTest { test, backup } => wireless_test::run(test, &backup),
     }
-    .inspect_err(|e| {
+}
+
+/// Parses KEY=VALUE. The key may itself be `=`.
+fn pair<T: std::str::FromStr<Err = l99_profile::ProfileError>>(text: &str) -> Result<(Key, T), String> {
+    let split = text
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '=')
+        .map(|(at, _)| text.split_at(at));
+    let (key, value) = split.ok_or("expected KEY=VALUE")?;
+    let parsed = || Ok((key.parse()?, value[1..].parse()?));
+    parsed().map_err(|e: l99_profile::ProfileError| e.to_string())
+}
+
+fn main() -> Result<()> {
+    run(Cli::parse().command).inspect_err(|e| {
         if e.chain()
             .any(|cause| cause.to_string().contains("ermission denied"))
         {
             eprintln!("Install packaging/70-aulal99.rules to get access to the keyboard.");
         }
     })
+}
+
+fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Status => {
+            status();
+            Ok(())
+        }
+        Command::Light(light) => edit::light(&light),
+        Command::Colors { keys, all, clear } => edit::colors(keys, all, clear),
+        Command::Remap {
+            keys,
+            fn_layer,
+            reset,
+        } => edit::remap(keys, fn_layer, reset),
+        Command::Macro(change) => edit::macros(change),
+        Command::Settings(settings) => edit::settings(&settings),
+        Command::Clock => edit::clock(),
+        Command::Apply => edit::apply(),
+        Command::Profile(command) => edit::profiles(command),
+        Command::Backup { file } => backup::save(&file),
+    }
 }
 
 fn status() {
@@ -79,7 +262,29 @@ fn status() {
 
 fn report(what: &str, result: Result<String, LinkError>) {
     match result {
-        Ok(text) => println!("{what}: {text}"),
-        Err(e) => println!("{what}: {e}"),
+        Ok(text) => say!("{what}: {text}"),
+        Err(e) => say!("{what}: {e}"),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn pairs_may_start_with_an_equals_sign() {
+        let (key, color) = pair::<Color>("w=ff0000").unwrap();
+        assert_eq!((key.to_string().as_str(), color), ("w", Color([0xFF, 0, 0])));
+        assert_eq!(pair::<Color>("==ff0000").unwrap().0.to_string(), "equal");
+        assert!(pair::<Color>("w").is_err());
+        assert!(pair::<Remap>("capslock=default").unwrap().1.0.is_none());
     }
 }

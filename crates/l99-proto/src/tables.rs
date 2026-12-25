@@ -38,12 +38,19 @@ pub enum KeyAction {
     Default,
     /// Nothing.
     Disabled,
-    /// Another key, as a USB HID keyboard usage with modifier bits.
+    /// Another key, as a USB HID keyboard usage with modifier bits. Usage 0
+    /// presses only the modifiers.
     Key {
-        /// Modifier bits: 1 Ctrl, 2 Shift, 4 Alt, 8 Super.
+        /// Modifier bits: 1 Ctrl, 2 Shift, 4 Alt, 8 Super, and 16 to 128 for
+        /// the same keys on the right.
         modifiers: u8,
         /// USB HID keyboard usage.
         usage: u8,
+    },
+    /// A media key, as a USB HID consumer usage.
+    Media {
+        /// USB HID consumer usage.
+        usage: u16,
     },
     /// Plays a stored macro once.
     Macro {
@@ -58,6 +65,10 @@ impl KeyAction {
             Self::Default => [0; ENTRY_LEN],
             Self::Disabled => [0x05, 0x03, 0, 0],
             Self::Key { modifiers, usage } => [0x02, modifiers, usage, 0],
+            Self::Media { usage } => {
+                let [low, high] = usage.to_le_bytes();
+                [0x03, low, high, 0]
+            }
             Self::Macro { slot } => [0x06, slot, 0, 1],
         }
     }

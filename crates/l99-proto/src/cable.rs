@@ -1,13 +1,16 @@
 // SPDX-FileCopyrightText: 2026 digitalgrease
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The wired keyboard's settings channel: reading only, for now.
+//! The wired keyboard's settings channel.
 //!
 //! A read is one transaction: [`BEGIN`], the area's read command, its data
 //! blocks, then [`COMMIT`]. The keyboard sends one block more than requested,
 //! and its answer to `COMMIT` carries the sum of every byte it sent.
+//!
+//! A write is similar, with the data going the other way. Most writes finish
+//! with [`END`].
 
-use crate::ReplyError;
+use crate::{BLOCK_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every report on this channel, without the report ID.
 pub const REPORT_LEN: usize = 64;
@@ -16,6 +19,9 @@ pub const REPORT_LEN: usize = 64;
 pub const BEGIN: u8 = 0x18;
 /// Ends a transaction. After a read it returns the checksum.
 pub const COMMIT: u8 = 0x02;
+
+/// Finishes a write.
+pub const END: u8 = 0xF0;
 
 /// One report.
 pub type Report = [u8; REPORT_LEN];
@@ -95,6 +101,93 @@ pub const fn command(opcode: u8, blocks: u8) -> Report {
     report
 }
 
+/// One report of a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    /// What to send.
+    pub report: Report,
+    /// Whether the keyboard acknowledges it.
+    pub acked: bool,
+}
+
+const fn ask(report: Report) -> Step {
+    Step { report, acked: true }
+}
+
+const fn tell(report: Report) -> Step {
+    Step { report, acked: false }
+}
+
+fn padded(block: &[u8; BLOCK_LEN], trailer_at: usize) -> Report {
+    let mut report = [0; REPORT_LEN];
+    report[..BLOCK_LEN].copy_from_slice(block);
+    report[trailer_at..trailer_at + 2].copy_from_slice(&TRAILER);
+    report
+}
+
+pub(crate) fn write_lighting(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
+    vec![
+        ask(command(BEGIN, 0)),
+        ask(command(0x13, 1)),
+        tell(padded(block, BLOCK_LEN)),
+        ask(command(COMMIT, 0)),
+        tell(command(END, 0)),
+    ]
+}
+
+pub(crate) fn write_settings(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
+    let mut write = command(0x17, 1);
+    write[2] = 1;
+    let data = padded(block, REPORT_LEN - 2);
+    vec![
+        ask(command(BEGIN, 0)),
+        ask(write),
+        tell(data),
+        ask(command(COMMIT, 0)),
+    ]
+}
+
+pub(crate) fn write_clock(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
+    let data = padded(block, REPORT_LEN - 2);
+    vec![
+        ask(command(BEGIN, 0)),
+        ask(command(0x28, 1)),
+        tell(data),
+        ask(command(COMMIT, 0)),
+    ]
+}
+
+pub(crate) fn write_table(opcode: u8, table: &[u8; TABLE_LEN]) -> Vec<Step> {
+    let (blocks, _) = table.as_chunks::<REPORT_LEN>();
+    let mut steps = vec![ask(command(BEGIN, 0)), ask(command(opcode, 9))];
+    steps.extend(blocks.iter().copied().map(tell));
+    steps.extend([ask(command(COMMIT, 0)), ask(command(END, 0))]);
+    steps
+}
+
+/// Macros are padded like AULA's driver does it: one spare report, and the
+/// trailer at the very end.
+pub(crate) fn write_macros(block: &[u8]) -> Vec<Step> {
+    let count = block.len() / REPORT_LEN
+        + if block.len().is_multiple_of(REPORT_LEN) {
+            1
+        } else {
+            2
+        };
+    let mut data = block.to_vec();
+    data.resize(count * REPORT_LEN, 0);
+    let end = data.len();
+    data[end - 2..].copy_from_slice(&TRAILER);
+    // Macro memory is 48 reports long, so the count always fits.
+    let mut steps = vec![
+        ask(command(0x19, 0)),
+        ask(command(0x15, u8::try_from(count).unwrap_or(u8::MAX))),
+    ];
+    steps.extend(data.as_chunks::<REPORT_LEN>().0.iter().copied().map(tell));
+    steps.extend([ask(command(COMMIT, 0)), ask(command(END, 0))]);
+    steps
+}
+
 /// Whether `reply` accepts the command `opcode`.
 #[must_use]
 pub fn is_ack(reply: &Report, opcode: u8) -> bool {
@@ -166,6 +259,35 @@ mod tests {
             finish_read(Area::Lighting, &blocks[..1], &commit_ack(64)),
             Err(ReplyError::Length(64))
         );
+    }
+
+    #[test]
+    fn a_lighting_write_matches_the_captured_sequence() {
+        let steps = write_lighting(&[1, 0xFF, 0, 0, 0, 0, 0, 0, 0, 5, 3, 0, 0, 0]);
+        let opcodes: Vec<_> = steps
+            .iter()
+            .map(|s| (s.report[0], s.report[1], s.acked))
+            .collect();
+        assert_eq!(
+            opcodes,
+            [
+                (4, 0x18, true),
+                (4, 0x13, true),
+                (1, 0xFF, false),
+                (4, 0x02, true),
+                (4, 0xF0, false)
+            ]
+        );
+        assert_eq!(steps[2].report[14..16], TRAILER);
+    }
+
+    #[test]
+    fn macros_state_their_padded_length() {
+        let steps = write_macros(&[7; 400]);
+        assert_eq!((steps[1].report[1], steps[1].report[8]), (0x15, 8));
+        assert_eq!(steps.len(), 2 + 8 + 2);
+        assert_eq!(steps[9].report[62..], TRAILER);
+        assert_eq!(write_macros(&[7; 128])[1].report[8], 3);
     }
 
     #[test]

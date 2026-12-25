@@ -3,13 +3,12 @@
 
 //! Finds the AULA L99 and exchanges packets with it.
 //!
-//! Nothing in this crate sends a command that changes the keyboard, except
-//! [`Dongle::send`], whose callers choose the packet.
+//! Only [`Keyboard::apply`] changes anything on the keyboard.
 
 mod keyboard;
 mod screen;
 
-pub use keyboard::{Cable, Dongle};
+pub use keyboard::{Cable, Dongle, Keyboard};
 pub use screen::Screen;
 
 use l99_proto::ReplyError;
@@ -20,9 +19,22 @@ pub enum LinkError {
     /// The device is not connected this way.
     #[error("{0} not found")]
     NotFound(&'static str),
+    /// The dongle is there, but the keyboard is not listening.
+    #[error(
+        "the keyboard is not answering on 2.4G. Press a key to wake it, and check that it is on and set to 2.4G"
+    )]
+    Asleep,
     /// The device did not answer in time.
     #[error("no answer to {0}")]
     NoAnswer(String),
+    /// Some packets of a change were never answered.
+    #[error("{what}: the keyboard did not answer packet {packet}. The change may be incomplete; try again")]
+    Incomplete {
+        /// The change being made.
+        what: &'static str,
+        /// Which packet, counting from 1.
+        packet: usize,
+    },
     /// The device answered, but not as expected.
     #[error("{what}: {source}")]
     Reply {
