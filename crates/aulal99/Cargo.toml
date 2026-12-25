@@ -1,0 +1,20 @@
+[package]
+name = "aulal99"
+description = "Command line tool for the AULA L99 keyboard and touchscreen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+l99-link.workspace = true
+l99-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true

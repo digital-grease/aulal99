@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 digitalgrease
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! Serial frames that read the touchscreen's variables.
+//!
+//! A frame is `5A A5 <length> <body> <CRC-16/MODBUS, low byte first>`, where
+//! the length covers the body and the CRC. Variables are 16-bit words.
+
+use crate::ReplyError;
+
+/// The page being shown.
+pub const PAGE: u16 = 0x7000;
+/// The screen's brightness.
+pub const BRIGHTNESS: u16 = 0x7001;
+
+/// Bytes before the body.
+pub const HEADER_LEN: usize = 3;
+
+const SYNC: [u8; 2] = [0x5A, 0xA5];
+const READ: u8 = 0x03;
+
+/// A request for `count` words starting at `address`.
+#[must_use]
+pub fn read_request(address: u16, count: u8) -> Vec<u8> {
+    frame(&read_body(address, count))
+}
+
+/// How many bytes follow a frame's header, or `None` if this is not a header.
+#[must_use]
+pub fn body_len(header: [u8; HEADER_LEN]) -> Option<usize> {
+    (header[..2] == SYNC && header[2] >= 3).then_some(usize::from(header[2]))
+}
+
+/// Interprets the bytes after a frame's header as the answer to a read.
+///
+/// Returns `None` for a valid frame that answers something else, such as a
+/// late reply to an earlier read.
+///
+/// # Errors
+///
+/// Fails when the frame is damaged.
+pub fn read_reply(address: u16, count: u8, rest: &[u8]) -> Result<Option<Vec<u16>>, ReplyError> {
+    let (body, received) = rest
+        .split_last_chunk::<2>()
+        .ok_or(ReplyError::Length(rest.len()))?;
+    let (computed, received) = (crc16(body), u16::from_le_bytes(*received));
+    if computed != received {
+        return Err(ReplyError::Checksum {
+            computed: computed.into(),
+            received: received.into(),
+        });
+    }
+    let Some(words) = body.strip_prefix(&read_body(address, count)) else {
+        return Ok(None);
+    };
+    if words.len() != usize::from(count) * 2 {
+        return Err(ReplyError::Length(words.len()));
+    }
+    Ok(Some(
+        words
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|w| u16::from_be_bytes(*w))
+            .collect(),
+    ))
+}
+
+fn read_body(address: u16, count: u8) -> [u8; 5] {
+    let [high, low] = address.to_be_bytes();
+    [READ, high, low, 0, count]
+}
+
+fn frame(body: &[u8]) -> Vec<u8> {
+    let mut frame = SYNC.to_vec();
+    // Every body built here is a few bytes long.
+    frame.push(u8::try_from(body.len() + 2).unwrap_or(u8::MAX));
+    frame.extend_from_slice(body);
+    frame.extend_from_slice(&crc16(body).to_le_bytes());
+    frame
+}
+
+/// CRC-16/MODBUS.
+fn crc16(data: &[u8]) -> u16 {
+    data.iter().fold(0xFFFF, |crc, byte| {
+        (0..8).fold(crc ^ u16::from(*byte), |crc, _| {
+            if crc & 1 == 1 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            }
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // An exchange published by ElliottSancrant: reading the page on Home.
+    const REQUEST: [u8; 10] = [0x5A, 0xA5, 0x07, 0x03, 0x70, 0x00, 0x00, 0x01, 0xBB, 0x00];
+    const REPLY: [u8; 12] = [
+        0x5A, 0xA5, 0x09, 0x03, 0x70, 0x00, 0x00, 0x01, 0x00, 0x01, 0xB3, 0x30,
+    ];
+
+    #[test]
+    fn crc_matches_the_standard_check_value() {
+        assert_eq!(crc16(b"123456789"), 0x4B37);
+    }
+
+    #[test]
+    fn a_read_matches_the_published_exchange() {
+        assert_eq!(read_request(PAGE, 1), REQUEST);
+        assert_eq!(body_len([REPLY[0], REPLY[1], REPLY[2]]), Some(9));
+        assert_eq!(read_reply(PAGE, 1, &REPLY[HEADER_LEN..]), Ok(Some(vec![1])));
+    }
+
+    #[test]
+    fn other_replies_are_skipped_and_damaged_ones_refused() {
+        assert_eq!(read_reply(BRIGHTNESS, 1, &REPLY[HEADER_LEN..]), Ok(None));
+        let mut damaged = REPLY;
+        damaged[9] ^= 1;
+        assert!(matches!(
+            read_reply(PAGE, 1, &damaged[HEADER_LEN..]),
+            Err(ReplyError::Checksum { .. })
+        ));
+        assert_eq!(body_len([0, 0, 9]), None);
+    }
+}

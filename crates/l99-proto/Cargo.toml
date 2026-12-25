@@ -1,0 +1,15 @@
+[package]
+name = "l99-proto"
+description = "AULA L99 packet formats, with no hardware access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true

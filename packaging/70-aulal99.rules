@@ -1,0 +1,7 @@
+# AULA L99: give the logged-in desktop user access to the keyboard's vendor
+# channel (interface 3 only, wired and 2.4G dongle) and the touchscreen. The
+# interfaces that carry keystrokes are left alone.
+# Must sort before 73-seat-late.rules, which is what applies "uaccess".
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0C45p800A*in03", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v05ACp024F*in03", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="eeef", ATTRS{idProduct}=="268a", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
