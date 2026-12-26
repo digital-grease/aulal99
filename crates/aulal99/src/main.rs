@@ -13,6 +13,7 @@ macro_rules! say {
 
 mod backup;
 mod edit;
+mod picture;
 mod service;
 
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use l99_link::{Cable, Dongle, LinkError, Screen};
 use l99_profile::{Action, Color, Effect, Key};
 use l99_proto::screen;
+use l99_proto::upload::Slot;
 use service::config::{Button, ColorSet, Config, Lights, Music, Task};
 
 /// Control the AULA L99 keyboard over its cable or the 2.4G dongle.
@@ -106,6 +108,23 @@ enum Command {
         #[arg(long)]
         colors: Option<ColorSet>,
     },
+    /// Store a picture on the touchscreen. Needs the cable.
+    ///
+    /// It replaces the picture that is there, which cannot be read back. Look at
+    /// it first with --preview.
+    Upload {
+        /// Where the picture goes.
+        place: Place,
+        /// A PNG, JPEG, GIF or WebP file, or one in the screen's own format.
+        file: PathBuf,
+        /// Show the whole picture with black around it, instead of filling the
+        /// screen and cutting off what sticks out.
+        #[arg(long)]
+        whole: bool,
+        /// Send nothing, and save what the screen would show to this file.
+        #[arg(long, value_name = "FILE")]
+        preview: Option<PathBuf>,
+    },
     /// Run in the background: screen buttons, clock, load, weather and music.
     Service,
     /// Manage profiles.
@@ -116,6 +135,16 @@ enum Command {
         /// Where to write it. An existing file is never overwritten.
         file: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Place {
+    /// The Photos page.
+    Photo,
+    /// The full-screen animation, opened with Effects on the Home page.
+    Animation,
+    /// Behind the Home page, when chosen in the screen's settings.
+    Background,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -291,6 +320,14 @@ fn run(command: Command) -> Result<()> {
         Command::Button(command) => buttons(command),
         Command::Weather { place, fahrenheit } => weather(&place, fahrenheit),
         Command::Music { mode, colors } => music(mode, colors),
+        Command::Upload { place, file, whole, preview } => {
+            let slot = match place {
+                Place::Photo => Slot::Photo,
+                Place::Animation => Slot::Animation,
+                Place::Background => Slot::Background,
+            };
+            picture::upload(slot, &file, whole, preview.as_deref())
+        }
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }

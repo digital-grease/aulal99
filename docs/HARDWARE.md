@@ -87,6 +87,23 @@ the digits type into the focused window. The L99 has no numpad of its own.
   on with a new `18` after a refused `02` did not: everything was refused for 2
   seconds.
 
+## Pictures (cable only)
+
+A photo (0.3 MB) took 0.7 seconds and an animation of 48 frames (7.4 MB) took 15,
+with the keyboard on 2.4G and the cable in. The screen returned the right
+checksum for every block. gregbrunk found on another L99 that:
+
+- There are three slots of flash: background, photo and animation. The screen
+  accepts writes past their ends and overwrites what is there, so aulal99 cannot
+  address anything else.
+- A picture cannot be read back, but the screen returns a checksum of what it
+  stored after every 128 KB.
+- A new picture shows after its page is opened again.
+- Drawing a full-screen frame takes about 30 ms on top of its delay, and more
+  than about 7.5 frames a second do not work.
+- After a failed upload, switching the keyboard off and on and uploading again
+  helped.
+
 ## Reading settings back (cable only)
 
 - All six areas read back with matching checksums.

@@ -5,8 +5,8 @@ or the 2.4G dongle. Unofficial, and not affiliated with AULA.
 
 It sets lighting, per-key colours, key remaps, macros, the sleep timer and
 response time, and it runs actions when you tap the screen's numpad. All of that
-also works wirelessly. Custom touchscreen pages, picture uploads and a GUI are
-planned.
+also works wirelessly. Over the cable it stores pictures and animations on the
+touchscreen. Custom touchscreen pages and a GUI are planned.
 
 ## Set up
 
@@ -96,6 +96,22 @@ aulal99 music up --colors rainbow
 
 To undo the numpad change, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run
 `sudo systemd-hwdb update`, and reconnect the keyboard.
+
+## Pictures on the touchscreen
+
+```sh
+aulal99 upload photo cat.jpg --preview preview.png
+aulal99 upload photo cat.jpg
+aulal99 upload animation cat.gif
+```
+
+- `--preview` sends nothing and shows what the screen would show.
+- An upload needs the cable and the screen's Home page. It replaces the picture
+  that is there, and the screen has no way to read that one back first.
+- PNG, JPEG, GIF and WebP files work. Pictures fill the 320 by 480 pixels, and
+  `--whole` shows all of them with black around it.
+- Animations have at most 256 colours, 168 frames and 7 frames a second. Longer
+  ones are shown with fewer frames.
 
 ## Credits
 

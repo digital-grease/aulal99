@@ -14,8 +14,10 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+color_quant.workspace = true
 directories.workspace = true
 futures-util.workspace = true
+image.workspace = true
 jiff.workspace = true
 l99-link.workspace = true
 l99-profile.workspace = true

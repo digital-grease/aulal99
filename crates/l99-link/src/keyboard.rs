@@ -46,10 +46,17 @@ struct Channel {
     _lock: File,
 }
 
-fn open(id: (u16, u16), what: &'static str) -> Result<Channel, LinkError> {
+/// Waits until no other aulal99 process is using the keyboard or changing the
+/// screen, and keeps them out until the file is dropped.
+pub(crate) fn lock() -> Result<File, LinkError> {
     let folder = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
     let lock = File::create(folder.join("aulal99.lock"))?;
     lock.lock()?;
+    Ok(lock)
+}
+
+fn open(id: (u16, u16), what: &'static str) -> Result<Channel, LinkError> {
+    let lock = lock()?;
     let node = find(Path::new("/sys/class/hidraw"), id).ok_or(LinkError::NotFound(what))?;
     let node = CString::new(node.into_os_string().into_vec()).map_err(std::io::Error::from)?;
     Ok(Channel { device: hidapi()?.open_path(&node)?, _lock: lock })

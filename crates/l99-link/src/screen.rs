@@ -9,14 +9,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use l99_proto::screen::{self, HEADER_LEN};
+use l99_proto::upload::{Step, Upload};
 use serialport::{ClearBuffer, SerialPort, TTYPort};
 
 use crate::LinkError;
+use crate::keyboard::lock;
 
 const SCREEN_ID: (&str, &str) = ("eeef", "268a");
 /// The port is virtual, but the vendor's tools all open it at this speed.
 const BAUD: u32 = 115_200;
 const REPLY_WAIT: Duration = Duration::from_millis(1500);
+/// Storing something can take longer than answering a read.
+const STORE_WAIT: Duration = Duration::from_secs(3);
 
 /// An open connection to the touchscreen.
 pub struct Screen(TTYPort);
@@ -55,19 +59,56 @@ impl Screen {
         }
     }
 
+    /// Stores a picture or animation, replacing what is in its slot. Calls
+    /// `progress` with the number of bytes stored so far; it stops when that
+    /// returns `false`, and returns whether everything was stored.
+    ///
+    /// # Errors
+    ///
+    /// Fails as soon as the screen does not confirm a step. The slot is then
+    /// incomplete until something is stored in it again.
+    pub fn store(
+        &mut self,
+        upload: &Upload,
+        mut progress: impl FnMut(usize) -> bool,
+    ) -> Result<bool, LinkError> {
+        // Clock and load updates must not reach the screen in between.
+        let _lock = lock()?;
+        self.0.set_timeout(STORE_WAIT)?;
+        self.0.clear(ClearBuffer::Input)?;
+        let mut stored = 0;
+        for step in upload.steps() {
+            self.store_step(&step)?;
+            stored += step.stores();
+            if !progress(stored) {
+                return Ok(stored == upload.len());
+            }
+        }
+        self.0.set_timeout(REPLY_WAIT)?;
+        Ok(true)
+    }
+
+    fn store_step(&mut self, step: &Step<'_>) -> Result<(), LinkError> {
+        let what = "storing on the screen";
+        self.0.write_all(&step.request())?;
+        for confirmed in [Step::is_received, Step::is_confirmed] {
+            let reply = self.frame(what)?;
+            let body = screen::reply_body(&reply)
+                .map_err(|reason| LinkError::Reply { what: what.into(), reason })?;
+            if !confirmed(step, body) {
+                let reason = l99_proto::ReplyError::Unexpected(body.to_vec());
+                return Err(LinkError::Reply { what: what.into(), reason });
+            }
+        }
+        Ok(())
+    }
+
     fn read_once(&mut self, address: u16, count: u8) -> Result<Vec<u16>, LinkError> {
         let what = format!("a read of screen address {address:#06x}");
         self.0.write_all(&screen::read_request(address, count))?;
         let deadline = Instant::now() + REPLY_WAIT;
         while Instant::now() < deadline {
-            let mut header = [0; HEADER_LEN];
-            self.fill(&mut header, &what)?;
-            let len = screen::body_len(header).ok_or_else(|| LinkError::Reply {
-                what: what.clone(),
-                reason: l99_proto::ReplyError::Unexpected(header.to_vec()),
-            })?;
-            let mut rest = vec![0; len];
-            self.fill(&mut rest, &what)?;
+            let rest = self.frame(&what)?;
             let words = screen::read_reply(address, count, &rest)
                 .map_err(|reason| LinkError::Reply { what: what.clone(), reason })?;
             if let Some(words) = words {
@@ -75,6 +116,19 @@ impl Screen {
             }
         }
         Err(LinkError::NoAnswer(what))
+    }
+
+    /// Receives one frame and returns what follows its header.
+    fn frame(&mut self, what: &str) -> Result<Vec<u8>, LinkError> {
+        let mut header = [0; HEADER_LEN];
+        self.fill(&mut header, what)?;
+        let len = screen::body_len(header).ok_or_else(|| LinkError::Reply {
+            what: what.into(),
+            reason: l99_proto::ReplyError::Unexpected(header.to_vec()),
+        })?;
+        let mut rest = vec![0; len];
+        self.fill(&mut rest, what)?;
+        Ok(rest)
     }
 
     fn fill(&mut self, buffer: &mut [u8], what: &str) -> Result<(), LinkError> {

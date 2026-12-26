@@ -12,7 +12,8 @@
 //!
 //! [`change`] describes changes independently of the channel, [`tables`] builds
 //! the keymap, colour and macro tables that the first two share, and [`music`]
-//! builds the frames of the music display.
+//! builds the frames of the music display. [`upload`] prepares pictures for the
+//! screen.
 //!
 //! See `docs/SOURCES.md` for where each format was first documented.
 
@@ -22,6 +23,7 @@ pub mod dongle;
 pub mod music;
 pub mod screen;
 pub mod tables;
+pub mod upload;
 
 /// Marks the end of a data block on both keyboard channels.
 pub const TRAILER: [u8; 2] = [0xAA, 0x55];

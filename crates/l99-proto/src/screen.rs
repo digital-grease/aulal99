@@ -31,6 +31,20 @@ pub fn body_len(header: [u8; HEADER_LEN]) -> Option<usize> {
     (header[..2] == SYNC && header[2] >= 3).then_some(usize::from(header[2]))
 }
 
+/// Checks the bytes after a frame's header and returns them without the CRC.
+///
+/// # Errors
+///
+/// Fails when the frame is damaged.
+pub fn reply_body(rest: &[u8]) -> Result<&[u8], ReplyError> {
+    let (body, received) = rest.split_last_chunk::<2>().ok_or(ReplyError::Length(rest.len()))?;
+    let (computed, received) = (crc16(body), u16::from_le_bytes(*received));
+    if computed != received {
+        return Err(ReplyError::Checksum { computed: computed.into(), received: received.into() });
+    }
+    Ok(body)
+}
+
 /// Interprets the bytes after a frame's header as the answer to a read.
 ///
 /// Returns `None` for a valid frame that answers something else, such as a
@@ -40,11 +54,7 @@ pub fn body_len(header: [u8; HEADER_LEN]) -> Option<usize> {
 ///
 /// Fails when the frame is damaged.
 pub fn read_reply(address: u16, count: u8, rest: &[u8]) -> Result<Option<Vec<u16>>, ReplyError> {
-    let (body, received) = rest.split_last_chunk::<2>().ok_or(ReplyError::Length(rest.len()))?;
-    let (computed, received) = (crc16(body), u16::from_le_bytes(*received));
-    if computed != received {
-        return Err(ReplyError::Checksum { computed: computed.into(), received: received.into() });
-    }
+    let body = reply_body(rest)?;
     let Some(words) = body.strip_prefix(&read_body(address, count)) else {
         return Ok(None);
     };
@@ -68,15 +78,38 @@ fn frame(body: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// Uploads use a frame with a longer length field, high byte first.
+pub(crate) fn long_frame(body: &[u8]) -> Vec<u8> {
+    let mut frame = SYNC.to_vec();
+    // An upload's body is at most 2053 bytes long.
+    let length = u32::try_from(body.len() + 2).unwrap_or(u32::MAX).to_be_bytes();
+    frame.extend_from_slice(&length[1..]);
+    frame.extend_from_slice(body);
+    frame.extend_from_slice(&crc16(body).to_le_bytes());
+    frame
+}
+
 /// CRC-16/MODBUS.
-fn crc16(data: &[u8]) -> u16 {
+pub(crate) fn crc16(data: &[u8]) -> u16 {
+    const TABLE: [u16; 256] = {
+        let mut table = [0; 256];
+        let mut index = 0;
+        while index < 256 {
+            #[allow(clippy::cast_possible_truncation, reason = "below 256")]
+            let mut crc = index as u16;
+            let mut bit = 0;
+            while bit < 8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xA001 } else { crc >> 1 };
+                bit += 1;
+            }
+            table[index] = crc;
+            index += 1;
+        }
+        table
+    };
     data.iter().fold(0xFFFF, |crc, byte| {
-        (0..8).fold(
-            crc ^ u16::from(*byte),
-            |crc, _| {
-                if crc & 1 == 1 { (crc >> 1) ^ 0xA001 } else { crc >> 1 }
-            },
-        )
+        let [low, high] = crc.to_le_bytes();
+        TABLE[usize::from(low ^ byte)] ^ u16::from(high)
     })
 }
 
