@@ -3,13 +3,16 @@
 
 //! Finds the AULA L99 and exchanges packets with it.
 //!
-//! Only [`Keyboard::apply`] changes anything on the keyboard.
+//! Only [`Keyboard::apply`] changes anything on the keyboard, and only
+//! [`Screen::store`] on the screen.
 
 mod keyboard;
 mod screen;
+mod update;
 
 pub use keyboard::{Cable, Dongle, Keyboard};
 pub use screen::Screen;
+pub use update::{Identity, UpdateMode};
 
 use l99_proto::ReplyError;
 

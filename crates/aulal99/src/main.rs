@@ -13,6 +13,7 @@ macro_rules! say {
 
 mod backup;
 mod edit;
+mod pages;
 mod picture;
 mod service;
 
@@ -125,6 +126,12 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         preview: Option<PathBuf>,
     },
+    /// Work with all of the touchscreen's pages, in its update mode.
+    ///
+    /// To start update mode, plug the cable in, choose wired on the screen under
+    /// Settings > Connection, then hold Fn and press X, 0, 6.
+    #[command(subcommand)]
+    Pages(PageCommand),
     /// Run in the background: screen buttons, clock, load, weather and music.
     Service,
     /// Manage profiles.
@@ -134,6 +141,18 @@ enum Command {
     Backup {
         /// Where to write it. An existing file is never overwritten.
         file: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum PageCommand {
+    /// Compare the screen's pages with a file. Changes nothing.
+    Check {
+        /// A complete file with the screen's pages.
+        file: PathBuf,
+        /// Save what the screen answered.
+        #[arg(long, value_name = "FILE")]
+        log: Option<PathBuf>,
     },
 }
 
@@ -328,6 +347,7 @@ fn run(command: Command) -> Result<()> {
             };
             picture::upload(slot, &file, whole, preview.as_deref())
         }
+        Command::Pages(PageCommand::Check { file, log }) => pages::check(&file, log.as_deref()),
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }

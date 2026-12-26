@@ -248,7 +248,7 @@ impl Step<'_> {
     #[must_use]
     pub fn is_confirmed(&self, reply: &[u8]) -> bool {
         let Some((head, result)) = reply.split_at_checked(5) else { return false };
-        let expected = crc32(self.data).to_be_bytes();
+        let expected = screen::crc32(0, self.data).to_be_bytes();
         head[0] == self.command
             && head[1..] == self.address.to_be_bytes()
             && if self.command == CHECK { result == expected } else { result.windows(2).any(|w| w == b"OK") }
@@ -351,18 +351,6 @@ fn decode_frame(data: &[u8], index: usize) -> Option<Pixels> {
     (pixels.len() == PIXELS).then_some(pixels)
 }
 
-/// The screen's own CRC-32: the usual one, but starting at 0 and not inverted.
-fn crc32(data: &[u8]) -> u32 {
-    data.iter().fold(0, |crc, byte| {
-        (0..8).fold(
-            crc ^ u32::from(*byte),
-            |crc, _| {
-                if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }
-            },
-        )
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
 mod tests {
@@ -451,7 +439,7 @@ mod tests {
         assert!(!steps[0].is_confirmed(&[0x64, 0xFF]));
         let check = steps.iter().find(|s| s.command == CHECK).unwrap();
         let mut reply = vec![0x66, 0x04, 0x1E, 0, 0];
-        reply.extend(crc32(check.data).to_be_bytes());
+        reply.extend(screen::crc32(0, check.data).to_be_bytes());
         assert!(check.is_confirmed(&reply));
         reply[8] ^= 1;
         assert!(!check.is_confirmed(&reply));

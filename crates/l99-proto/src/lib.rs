@@ -13,13 +13,14 @@
 //! [`change`] describes changes independently of the channel, [`tables`] builds
 //! the keymap, colour and macro tables that the first two share, and [`music`]
 //! builds the frames of the music display. [`upload`] prepares pictures for the
-//! screen.
+//! screen, and [`install`] talks to it in update mode.
 //!
 //! See `docs/SOURCES.md` for where each format was first documented.
 
 pub mod cable;
 pub mod change;
 pub mod dongle;
+pub mod install;
 pub mod music;
 pub mod screen;
 pub mod tables;

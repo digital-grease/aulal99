@@ -113,6 +113,31 @@ pub(crate) fn crc16(data: &[u8]) -> u16 {
     })
 }
 
+/// The screen's own CRC-32: the usual one, but starting at 0 and not inverted.
+/// Pass the previous result to continue with more data.
+pub(crate) fn crc32(start: u32, data: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut index = 0;
+        while index < 256 {
+            #[allow(clippy::cast_possible_truncation, reason = "below 256")]
+            let mut crc = index as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                bit += 1;
+            }
+            table[index] = crc;
+            index += 1;
+        }
+        table
+    };
+    data.iter().fold(start, |crc, byte| {
+        let [low, ..] = crc.to_le_bytes();
+        TABLE[usize::from(low ^ byte)] ^ (crc >> 8)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +149,8 @@ mod tests {
     #[test]
     fn crc_matches_the_standard_check_value() {
         assert_eq!(crc16(b"123456789"), 0x4B37);
+        // The usual CRC-32 starts at all ones and is inverted at the end.
+        assert_eq!(!crc32(u32::MAX, b"123456789"), 0xCBF4_3926);
     }
 
     #[test]

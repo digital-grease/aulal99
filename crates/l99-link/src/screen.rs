@@ -33,14 +33,7 @@ impl Screen {
     /// Fails when the cable is out, access is denied, or another program is
     /// using the screen.
     pub fn open() -> Result<Self, LinkError> {
-        let path =
-            find(Path::new("/sys/class/tty")).ok_or(LinkError::NotFound("touchscreen (is the cable in?)"))?;
-        let mut port = serialport::new(path.to_string_lossy(), BAUD).timeout(REPLY_WAIT).open_native()?;
-        // Other L99 tools found the screen more reliable with both lines low.
-        port.write_data_terminal_ready(false)?;
-        port.write_request_to_send(false)?;
-        port.clear(ClearBuffer::Input)?;
-        Ok(Self(port))
+        port(false, REPLY_WAIT).map(Self)
     }
 
     /// Reads `count` words of the screen's memory. Changes nothing.
@@ -139,14 +132,36 @@ impl Screen {
     }
 }
 
-/// Finds the screen's device node by the USB ID of the device behind it.
-fn find(class: &Path) -> Option<PathBuf> {
+/// Opens the screen's serial port, either in update mode or outside of it.
+pub(crate) fn port(updating: bool, timeout: Duration) -> Result<TTYPort, LinkError> {
+    let (path, now) =
+        find(Path::new("/sys/class/tty")).ok_or(LinkError::NotFound("touchscreen (is the cable in?)"))?;
+    if now != updating {
+        return Err(LinkError::NotFound(if updating {
+            "touchscreen in update mode (it is in normal mode; choose the wired connection, then hold Fn and press X, 0, 6)"
+        } else {
+            "touchscreen in normal mode (it is in update mode; switch the keyboard off and on)"
+        }));
+    }
+    let mut port = serialport::new(path.to_string_lossy(), BAUD).timeout(timeout).open_native()?;
+    // Other L99 tools found the screen more reliable with both lines low.
+    port.write_data_terminal_ready(false)?;
+    port.write_request_to_send(false)?;
+    port.clear(ClearBuffer::Input)?;
+    Ok(port)
+}
+
+/// Finds the screen's device node by the USB ID of the device behind it, and
+/// whether the screen is in update mode. Its product name is then USB-VCOM.
+fn find(class: &Path) -> Option<(PathBuf, bool)> {
     let id = |dir: &Path, file| fs::read_to_string(dir.join(file)).ok();
     fs::read_dir(class).ok()?.flatten().find_map(|tty| {
         let interface = fs::canonicalize(tty.path().join("device")).ok()?;
         let device = interface.parent()?;
         let found = (id(device, "idVendor")?, id(device, "idProduct")?);
-        ((found.0.trim(), found.1.trim()) == SCREEN_ID).then(|| Path::new("/dev").join(tty.file_name()))
+        let updating = || id(device, "product").is_some_and(|name| name.contains("VCOM"));
+        let node = || (Path::new("/dev").join(tty.file_name()), updating());
+        ((found.0.trim(), found.1.trim()) == SCREEN_ID).then(node)
     })
 }
 
@@ -169,8 +184,11 @@ mod tests {
             std::os::unix::fs::symlink(&interface, class.join("device")).unwrap();
         }
         fs::create_dir_all(root.join("class/tty0")).unwrap();
-        let found = find(&root.join("class"));
+        let normal = find(&root.join("class"));
+        fs::write(root.join("devices/ttyACM2/product"), "USB-VCOM\n").unwrap();
+        let updating = find(&root.join("class"));
         fs::remove_dir_all(&root).unwrap();
-        assert_eq!(found, Some(PathBuf::from("/dev/ttyACM2")));
+        assert_eq!(normal, Some((PathBuf::from("/dev/ttyACM2"), false)));
+        assert_eq!(updating, Some((PathBuf::from("/dev/ttyACM2"), true)));
     }
 }

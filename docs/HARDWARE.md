@@ -104,6 +104,24 @@ checksum for every block. gregbrunk found on another L99 that:
 - After a failed upload, switching the keyboard off and on and uploading again
   helped.
 
+## Update mode (cable only)
+
+- Fn+X, 0, 6 starts it, but only with the wired connection chosen on the screen.
+  On 2.4G nothing happens. The screen then shows "Bootloader", and its USB name
+  changes to USB-VCOM.
+- Version bytes `01 16 09 25`, memory chip GD5F1GQ4: the same as on gregbrunk's
+  L99. miniz3210's has another version and a W25N01GV.
+- The screen reads back all of its pages in 23 seconds and reports a checksum for
+  every 128 KB. On 2026-12-25 everything matched AULA's reset package 2026.5.25,
+  except the 60 blocks that hold our photo and animation.
+- The usual Linux serial driver works. The screen restarts by itself after the
+  command for it.
+- The keyboard keeps typing while its screen is in update mode.
+- AULA's own screen reset program works as a way back from a Windows 11 virtual
+  machine (QEMU, screen passed through as a USB device). Checked on 2026-12-26 up
+  to the Start button, which turned active within 10 seconds. It was not pressed.
+  Afterwards the checksums of all pages were the same as before.
+
 ## Reading settings back (cable only)
 
 - All six areas read back with matching checksums.
