@@ -88,9 +88,10 @@ aulal99 music up --colors rainbow
 - Over 2.4G, updates pause after a minute without input on the computer, so that
   the keyboard can go to sleep. The desktop reports only that there was no input.
 - Music moves the bars on the screen's Play page and, with `up` or `down`, the
-  key lights. `screen` leaves the keys alone, `off` stops. It needs PipeWire.
-  The sound is measured in memory and never stored. While the keys follow music,
-  the Real-time page is updated only every 30 seconds.
+  key lights. With `screen` the keys stay dark while music plays. `off` stops it
+  all. It needs PipeWire. The sound is measured in memory and never stored.
+  During music, the Real-time page is updated only every 30 seconds. The usual
+  lighting returns about 6 seconds after the music ends.
 - Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
 
 To undo the numpad change, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run

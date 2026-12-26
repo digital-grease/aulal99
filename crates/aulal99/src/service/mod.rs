@@ -43,12 +43,11 @@ const LAST_FRAMES: usize = 8;
 const TURN: Duration = Duration::from_secs(1);
 /// Give up after this many turns without an answer.
 const SILENT_TURNS: usize = 3;
-/// Each update makes the key lights blink while they follow music, so send
-/// fewer of them.
+/// Each update makes the key lights blink during music, so send fewer of them.
 const LIVE_DURING_MUSIC: Duration = Duration::from_secs(30);
-/// How long the keyboard may take to go back to its usual lighting. An update
-/// during that time lights up every row.
-const AFTER_MUSIC: Duration = Duration::from_secs(8);
+/// The keyboard goes back to its usual lighting 5 seconds after the last frame.
+/// An update before that lights up every row.
+const AFTER_MUSIC: Duration = Duration::from_secs(6);
 const WEATHER_AGE: Duration = Duration::from_mins(15);
 const WEATHER_RETRY: Duration = Duration::from_mins(1);
 
@@ -59,8 +58,8 @@ struct Shared {
     weather: Mutex<weather::Now>,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
-    /// Until then, the key lights are following music.
-    lights_busy: Mutex<Option<Instant>>,
+    /// Until then, the keyboard is following music.
+    music_until: Mutex<Option<Instant>>,
     /// Updates to send between two frames of music, which hides them best.
     queued: Mutex<VecDeque<Stats>>,
 }
@@ -186,7 +185,7 @@ fn watch_presence(away: &Arc<AtomicBool>) {
 fn reach(shared: &Shared) -> Result<Option<Keyboard>, LinkError> {
     // Every packet over the dongle restarts the keyboard's sleep timer.
     if !shared.away.load(Ordering::Relaxed) {
-        return Keyboard::open().map(Some);
+        return if in_music(shared) { Keyboard::find() } else { Keyboard::open() }.map(Some);
     }
     match Cable::open() {
         Err(LinkError::NotFound(_)) => Ok(None),
@@ -211,6 +210,12 @@ fn follow_music(shared: &Shared) {
         }
         sleep(TICK);
     }
+}
+
+/// Whether the keyboard is following music, or did a moment ago. Asking it
+/// anything then disturbs the key lights.
+fn in_music(shared: &Shared) -> bool {
+    lock(&shared.music_until).is_some_and(|until| Instant::now() < until)
 }
 
 /// Listens until the settings change.
@@ -239,21 +244,25 @@ fn show_music(
 ) -> Result<()> {
     let mut last = Instant::now();
     let mut updated = Instant::now();
-    let mut silent_turns = 0;
+    let (mut silent_turns, mut empty) = (0, 0);
     lock(&shared.queued).clear();
     loop {
         let mut answered = false;
         let turn = Instant::now();
-        if lights != Lights::Off {
-            *lock(&shared.lights_busy) = Some(turn + TURN + AFTER_MUSIC);
-        }
+        *lock(&shared.music_until) = Some(turn + TURN + AFTER_MUSIC);
         while turn.elapsed() < TURN {
             sleep(FRAME.saturating_sub(last.elapsed()));
             let levels = bars.update(&sound.samples(), last.elapsed());
             last = Instant::now();
             answered |= keyboard.play(&Frame { lights, levels })?;
+            // Stop soon, because the keyboard waits a while by itself. If the
+            // music goes on before that, nobody sees the difference.
+            empty = if levels == [0; BANDS] { empty + 1 } else { 0 };
+            if empty == LAST_FRAMES {
+                return Ok(());
+            }
             // Only while enough frames will follow to cover it up.
-            if sound.audible()
+            if sound.playing()
                 && updated.elapsed() > NUDGE_GAP
                 && let Some(stats) = lock(&shared.queued).pop_front()
             {
@@ -270,7 +279,7 @@ fn show_music(
         }
         let changed = lock(&shared.config).music.map(Music::lights) != Some(lights);
         let keep_awake = !wireless || !shared.away.load(Ordering::Relaxed);
-        if changed || !sound.playing() || !keep_awake {
+        if changed || !keep_awake {
             // The keyboard shows the last frame for a while, so leave it empty.
             for _ in 0..LAST_FRAMES {
                 sleep(FRAME);
@@ -304,7 +313,7 @@ impl LiveFeed {
         if !settings.enabled || self.due.is_some_and(|due| Instant::now() < due) {
             return;
         }
-        if lock(&shared.lights_busy).is_some_and(|until| Instant::now() < until) {
+        if in_music(shared) {
             if self.sent.is_none_or(|sent| sent.elapsed() > LIVE_DURING_MUSIC) {
                 *lock(&shared.queued) = self.measure(shared, true).into();
                 self.sent = Some(Instant::now());
@@ -378,6 +387,7 @@ fn nudged(stats: Stats) -> Stats {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -390,5 +400,48 @@ mod tests {
             assert!(near.humidity != humidity && near.humidity <= 100);
             assert_eq!((near.cpu, near.gpu, near.condition), (5, 6, 2));
         }
+    }
+
+    /// Plays a tone to an output that nobody can hear, and shows it on the keys.
+    /// Create the output first:
+    /// `pactl load-module module-null-sink sink_name=aulal99-test`
+    #[test]
+    #[ignore = "needs PipeWire, the output described above, and the keyboard"]
+    fn the_keys_follow_the_sound_and_stop_soon_after_it() {
+        let music = Music { lights: config::Lights::Up, colors: config::ColorSet::default() };
+        let shared = Shared::default();
+        lock(&shared.config).music = Some(music);
+        let sound = Sound::listen(Some("aulal99-test")).unwrap();
+        let mut player = std::process::Command::new("pw-play")
+            .args(["--raw", "--format", "f32", "--channels", "1", "--target", "aulal99-test", "-"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = player.stdin.take().unwrap();
+        let tone = thread::spawn(move || {
+            // A square wave of 1000 Hz for 3 seconds.
+            let wave: Vec<u8> =
+                (0..48).flat_map(|i| if i < 24 { 0.2_f32 } else { -0.2 }.to_ne_bytes()).collect();
+            for _ in 0..3000 {
+                std::io::Write::write_all(&mut input, &wave).unwrap();
+            }
+            drop(input);
+            player.wait().unwrap();
+            Instant::now()
+        });
+        while !sound.playing() {
+            sleep(TICK);
+        }
+        let start = Instant::now();
+        show_music(&shared, &sound, &mut Bars::new(), music.lights(), Keyboard::open().unwrap()).unwrap();
+        let (shown, ended) = (start.elapsed(), Instant::now());
+        let extra = ended.saturating_duration_since(tone.join().unwrap());
+        println!("shown for {shown:?}, stopped {extra:?} after the player");
+        assert!(shown > Duration::from_secs(2) && extra < Duration::from_millis(1200));
+
+        // While nobody is there, nothing more goes out over the dongle.
+        shared.away.store(true, Ordering::Relaxed);
+        assert!(in_music(&shared));
+        assert!(!matches!(reach(&shared), Ok(Some(Keyboard::Dongle(_)))));
     }
 }

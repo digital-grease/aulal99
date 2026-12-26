@@ -8,8 +8,9 @@
 use crate::cable::{self, Step};
 use crate::dongle::{self, Packet};
 
-/// Number of levels in a frame, from low notes to high.
-pub const BANDS: usize = 21;
+/// Number of levels in a frame, from low notes to high. AULA's driver sends 21
+/// over the dongle and 23 over the cable, but the keyboard ignores the rest.
+pub const BANDS: usize = 18;
 
 /// A set of colours for the key lights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +55,7 @@ pub enum Lights {
 pub struct Frame {
     /// What the key lights do.
     pub lights: Lights,
-    /// 0 to 100 each, low notes first.
+    /// 0 to 100 each, low notes first. Every 16 light up one more row of keys.
     pub levels: [u8; BANDS],
 }
 
@@ -93,18 +94,18 @@ mod tests {
     #[test]
     fn a_frame_matches_the_documented_packets() {
         let mut levels = [0; BANDS];
-        (levels[0], levels[20]) = (50, 7);
+        (levels[0], levels[17]) = (50, 7);
         let frame = Frame { lights: Lights::Up(COLORS[0]), levels };
         let packet = frame.dongle();
         assert_eq!(packet[..7], [0x0B, 0x1C, 0, 2, 0, 100, 50]);
-        assert_eq!(packet[26..31], [7, 0, 0, 0, 0]);
+        assert_eq!(packet[23..31], [7, 0, 0, 0, 0, 0, 0, 0]);
         assert!(dongle::check(&packet).is_ok());
 
         let steps = frame.cable();
         let heads: Vec<_> = steps.iter().map(|s| (s.report[0], s.report[1], s.acked)).collect();
         assert_eq!(heads, [(4, 0x78, true), (2, 0, false), (4, 0x02, true)]);
         assert_eq!(steps[0].report[8], 1);
-        assert!(steps[1].report[24..].iter().all(|b| *b == 0), "this block has no trailer");
+        assert!(steps[1].report[21..].iter().all(|b| *b == 0), "this block has no trailer");
     }
 
     #[test]

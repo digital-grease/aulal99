@@ -57,10 +57,24 @@ the digits type into the focused window. The L99 has no numpad of its own.
 
 - Over the dongle, one `0B` packet per frame moves the bars on the Play page and
   on the keys. aulal99 sends 40 frames a second.
-- The usual lighting returns by itself a few seconds after the last frame. In
-  between, every row sometimes lit up in one colour: from the top green, green,
-  orange, yellow, red. The likely cause is a clock and stats packet arriving in
-  that time, so the service waits 8 seconds and ends with empty frames.
+- The usual lighting returns by itself 5.0 to 5.2 seconds after the last frame,
+  measured four times over the dongle. Ending with frames whose style is 0 does
+  not shorten that.
+- In between, every row sometimes lit up in one colour: from the top green,
+  green, orange, yellow, red. That stopped once no clock and stats packets were
+  sent in that time.
+- Keyboard firmware 1.03, from AULA's updater, explains both. We only read it;
+  the keyboard here has 1.06. Every music frame sets a music flag and a countdown
+  of 50 steps, and the usual effect is not drawn until the countdown ends. While
+  the flag is set, the keys are redrawn from the last wireless packet, even if
+  that was a clock or battery packet.
+- In 1.03 no wireless command ends music mode early. Over the cable, the commands
+  that store lighting (`13`) or key colours (`23`) do, but both erase a page of
+  flash first, so they are no way to end every song.
+- Only the first 18 levels reach the keys, in 1.03 and on this keyboard. Each row
+  needs 16 more than the one below it, so the function row lights up from 96.
+- Frames with style 0 for both directions leave the keys dark: a lighting effect
+  that reacts to key presses did not react for 20 seconds, twice.
 - gregbrunk found on another L99 that about 75 frames a second arrive, and that
   every clock and stats packet makes the top row blink while the keys follow
   music. The service therefore sends fewer of them during music, and only

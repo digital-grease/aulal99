@@ -25,8 +25,6 @@ const WINDOW: usize = 2048;
 const CHUNK: usize = 480;
 /// Quieter than this is silence. Full scale is 1.
 const SILENCE: f32 = 0.0002;
-/// Pauses between songs shorter than this do not count as silence.
-const PAUSE: Duration = Duration::from_millis(1500);
 
 /// A paused player sends nothing at all. After this long without samples, the
 /// last ones no longer count. The largest usual gap between them is 170 ms.
@@ -90,14 +88,8 @@ impl Sound {
         lock(&self.recent).ended
     }
 
-    /// Whether something is playing, or was a moment ago.
+    /// Whether something is playing.
     pub fn playing(&self) -> bool {
-        lock(&self.recent).heard.is_some_and(|heard| heard.elapsed() < PAUSE)
-    }
-
-    /// Whether something is playing right now, so [`Self::playing`] stays true
-    /// for at least another second.
-    pub fn audible(&self) -> bool {
         lock(&self.recent).heard.is_some_and(|heard| heard.elapsed() < STALE)
     }
 
@@ -272,10 +264,9 @@ mod tests {
         player.wait().unwrap();
         // A paused player sends nothing at all, not silence.
         thread::sleep(Duration::from_secs(1));
+        assert!(!sound.playing());
         let mut bars = Bars::new();
         let after = (0..40).map(|_| bars.update(&sound.samples(), FRAME)).last().unwrap();
         assert_eq!(after, [0; BANDS], "the last sound must not linger");
-        thread::sleep(PAUSE + Duration::from_millis(500));
-        assert!(!sound.playing());
     }
 }

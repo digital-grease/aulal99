@@ -124,7 +124,7 @@ enum MusicMode {
     Up,
     /// Hanging from the top row.
     Down,
-    /// Only on the screen; the key lights stay as they are.
+    /// Only on the screen. The keys stay dark while music plays.
     Screen,
     /// Do not follow the music.
     Off,
