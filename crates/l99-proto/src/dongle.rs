@@ -7,6 +7,7 @@
 //! where the checksum is the sum of the first 31 bytes. There are no
 //! transactions. Tables are split over several packets with a rising index.
 
+use crate::music::BANDS;
 use crate::{BLOCK_LEN, LIVE_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every packet, without the report ID.
@@ -27,6 +28,8 @@ pub enum Command {
     Settings = 0x07,
     /// Stored macros.
     Macros = 0x09,
+    /// Music levels. The keyboard does not store them.
+    Music = 0x0B,
     /// Clock and the numbers on the Real-time page.
     Clock = 0x0C,
     /// What each key does.
@@ -80,6 +83,11 @@ pub fn live(live: &[u8; LIVE_LEN]) -> Packet {
     data[..LIVE_LEN].copy_from_slice(live);
     data[LIVE_LEN..].copy_from_slice(&TRAILER);
     raw(Command::Clock as u8, 16, 0, &data)
+}
+
+/// One frame of music levels.
+pub(crate) fn music(block: &[u8; BANDS + 3]) -> Packet {
+    raw(Command::Music as u8, CHUNK_LEN, 0, block)
 }
 
 /// A 576-byte table, split into packets. The layout is the same as over the

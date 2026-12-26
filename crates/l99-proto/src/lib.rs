@@ -10,13 +10,16 @@
 //! - [`dongle`]: 32-byte reports to the 2.4G receiver (`05AC:024F`).
 //! - [`screen`]: serial frames to the touchscreen (`EEEF:268A`, cable only).
 //!
-//! [`change`] describes changes independently of the channel, and [`tables`] builds the keymap, colour and macro tables that the first two share.
+//! [`change`] describes changes independently of the channel, [`tables`] builds
+//! the keymap, colour and macro tables that the first two share, and [`music`]
+//! builds the frames of the music display.
 //!
 //! See `docs/SOURCES.md` for where each format was first documented.
 
 pub mod cable;
 pub mod change;
 pub mod dongle;
+pub mod music;
 pub mod screen;
 pub mod tables;
 

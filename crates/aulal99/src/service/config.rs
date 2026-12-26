@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
+use l99_proto::music::{self, COLORS};
 use serde::{Deserialize, Serialize};
 
 /// The whole file. Everything is off until it is set.
@@ -20,6 +21,8 @@ pub struct Config {
     pub live: Live,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weather: Option<Weather>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub music: Option<Music>,
     /// Actions for the keys on the screen's numpad.
     pub buttons: BTreeMap<Button, Task>,
 }
@@ -48,6 +51,57 @@ pub struct Weather {
     pub longitude: f64,
     #[serde(default)]
     pub fahrenheit: bool,
+}
+
+/// Bars that follow the music, on the screen's Play page and the key lights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Music {
+    pub lights: Lights,
+    #[serde(default)]
+    pub colors: ColorSet,
+}
+
+/// Where the bars on the keys start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Lights {
+    Up,
+    Down,
+    Off,
+}
+
+/// Colours of the bars on the keys.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ColorSet(usize);
+
+impl Music {
+    pub fn lights(self) -> music::Lights {
+        let colors = COLORS[self.colors.0];
+        match self.lights {
+            Lights::Up => music::Lights::Up(colors),
+            Lights::Down => music::Lights::Down(colors),
+            Lights::Off => music::Lights::Off,
+        }
+    }
+}
+
+impl FromStr for ColorSet {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        COLORS.iter().position(|colors| colors.name == name).map(Self).ok_or_else(|| {
+            let known: Vec<_> = COLORS.iter().map(|colors| colors.name).collect();
+            format!("no colours called {name:?}; use one of {}", known.join(", "))
+        })
+    }
+}
+
+impl fmt::Display for ColorSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(COLORS[self.0].name)
+    }
 }
 
 /// A key on the screen's numpad.
@@ -152,7 +206,7 @@ macro_rules! text_form {
         }
     )*};
 }
-text_form!(Button, Task);
+text_form!(Button, Task, ColorSet);
 
 impl Config {
     pub fn path() -> Result<PathBuf> {
@@ -194,10 +248,12 @@ mod tests {
     #[test]
     fn a_config_survives_a_round_trip() {
         let text = "[live]\nseconds = 2\n\n[weather]\nplace = \"Paris\"\nlatitude = 48.9\nlongitude = 2.4\n\n\
+                    [music]\nlights = \"down\"\ncolors = \"amber\"\n\n\
                     [buttons]\n7 = \"run:konsole --new-tab\"\nplus = \"open:https://example.com/a:b\"\n\
                     enter = \"kde:kwin/Window Close\"\n";
         let config: Config = toml::from_str(text).unwrap();
         assert!(config.live.enabled);
+        assert_eq!(config.music.unwrap().lights(), music::Lights::Down(COLORS[7]));
         assert_eq!(config.buttons[&"+".parse().unwrap()], Task::Open("https://example.com/a:b".into()));
         assert_eq!(toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(), config);
     }
@@ -208,6 +264,7 @@ mod tests {
             assert!(text.parse::<Task>().is_err(), "{text:?}");
         }
         assert!("10".parse::<Button>().is_err());
+        assert!("purple".parse::<ColorSet>().unwrap_err().contains("lavender"));
         assert_eq!(Button::all().count(), 16);
     }
 }

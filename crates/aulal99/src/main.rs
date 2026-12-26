@@ -19,11 +19,11 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::builder::PossibleValuesParser;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use l99_link::{Cable, Dongle, LinkError, Screen};
 use l99_profile::{Action, Color, Effect, Key};
 use l99_proto::screen;
-use service::config::{Button, Config, Task};
+use service::config::{Button, ColorSet, Config, Lights, Music, Task};
 
 /// Control the AULA L99 keyboard over its cable or the 2.4G dongle.
 ///
@@ -95,7 +95,18 @@ enum Command {
         #[arg(long)]
         fahrenheit: bool,
     },
-    /// Run in the background: screen buttons, clock, load and weather.
+    /// Follow the music with bars on the screen's Play page and the key lights.
+    ///
+    /// The background service listens to what this computer plays. The sound is
+    /// only measured, never stored.
+    Music {
+        /// Where the bars on the keys start, or only the screen, or off.
+        mode: MusicMode,
+        /// Colours of the bars on the keys, such as rainbow or red.
+        #[arg(long)]
+        colors: Option<ColorSet>,
+    },
+    /// Run in the background: screen buttons, clock, load, weather and music.
     Service,
     /// Manage profiles.
     #[command(subcommand)]
@@ -105,6 +116,18 @@ enum Command {
         /// Where to write it. An existing file is never overwritten.
         file: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MusicMode {
+    /// Rising from the bottom row.
+    Up,
+    /// Hanging from the top row.
+    Down,
+    /// Only on the screen; the key lights stay as they are.
+    Screen,
+    /// Do not follow the music.
+    Off,
 }
 
 #[derive(Args)]
@@ -267,6 +290,7 @@ fn run(command: Command) -> Result<()> {
         Command::Profile(command) => edit::profiles(command),
         Command::Button(command) => buttons(command),
         Command::Weather { place, fahrenheit } => weather(&place, fahrenheit),
+        Command::Music { mode, colors } => music(mode, colors),
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }
@@ -298,6 +322,20 @@ fn weather(place: &str, fahrenheit: bool) -> Result<()> {
     }
     Config::edit(|config| {
         config.weather = place;
+        Ok(())
+    })
+}
+
+fn music(mode: MusicMode, colors: Option<ColorSet>) -> Result<()> {
+    Config::edit(|config| {
+        let colors = colors.or(config.music.map(|music| music.colors)).unwrap_or_default();
+        let lights = match mode {
+            MusicMode::Up => Some(Lights::Up),
+            MusicMode::Down => Some(Lights::Down),
+            MusicMode::Screen => Some(Lights::Off),
+            MusicMode::Off => None,
+        };
+        config.music = lights.map(|lights| Music { lights, colors });
         Ok(())
     })
 }

@@ -20,6 +20,7 @@ jiff.workspace = true
 l99-link.workspace = true
 l99-profile.workspace = true
 l99-proto.workspace = true
+realfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true

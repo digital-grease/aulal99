@@ -10,6 +10,7 @@
 //! A write is similar, with the data going the other way. Most writes finish
 //! with [`END`].
 
+use crate::music::BANDS;
 use crate::{BLOCK_LEN, LIVE_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every report on this channel, without the report ID.
@@ -139,6 +140,14 @@ pub(crate) fn write_settings(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
 pub(crate) fn write_clock(live: &[u8; LIVE_LEN]) -> Vec<Step> {
     let data = padded(live, REPORT_LEN - 2);
     vec![ask(command(BEGIN, 0)), ask(command(0x28, 1)), tell(data), ask(command(COMMIT, 0))]
+}
+
+/// Needs an open transaction, but not a new one each time. The only block
+/// without a trailer.
+pub(crate) fn write_music(block: &[u8; BANDS + 3]) -> Vec<Step> {
+    let mut data = [0; REPORT_LEN];
+    data[..block.len()].copy_from_slice(block);
+    vec![ask(command(0x78, 1)), tell(data), ask(command(COMMIT, 0))]
 }
 
 pub(crate) fn write_table(opcode: u8, table: &[u8; TABLE_LEN]) -> Vec<Step> {

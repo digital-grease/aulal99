@@ -21,6 +21,7 @@ directories = "6"
 futures-util = { version = "0.3", default-features = false }
 hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
 jiff = "1"
+realfft = "3.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 signal-hook = "0.3"

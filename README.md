@@ -74,6 +74,7 @@ aulal99 button set 7 run:konsole
 aulal99 button set 8 kde:kwin/Overview
 aulal99 button set 9 open:https://example.com
 aulal99 weather "Paris"
+aulal99 music up --colors rainbow
 ```
 
 - The hwdb file makes the screen's numpad send launch keys instead of digits,
@@ -86,6 +87,10 @@ aulal99 weather "Paris"
   that is asleep counts as 0 and is not woken.
 - Over 2.4G, updates pause after a minute without input on the computer, so that
   the keyboard can go to sleep. The desktop reports only that there was no input.
+- Music moves the bars on the screen's Play page and, with `up` or `down`, the
+  key lights. `screen` leaves the keys alone, `off` stops. It needs PipeWire.
+  The sound is measured in memory and never stored. While the keys follow music,
+  the Real-time page is updated only every 30 seconds.
 - Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
 
 To undo the numpad change, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run

@@ -64,12 +64,12 @@ impl Screen {
             self.fill(&mut header, &what)?;
             let len = screen::body_len(header).ok_or_else(|| LinkError::Reply {
                 what: what.clone(),
-                source: l99_proto::ReplyError::Unexpected(header.to_vec()),
+                reason: l99_proto::ReplyError::Unexpected(header.to_vec()),
             })?;
             let mut rest = vec![0; len];
             self.fill(&mut rest, &what)?;
             let words = screen::read_reply(address, count, &rest)
-                .map_err(|source| LinkError::Reply { what: what.clone(), source })?;
+                .map_err(|reason| LinkError::Reply { what: what.clone(), reason })?;
             if let Some(words) = words {
                 return Ok(words);
             }

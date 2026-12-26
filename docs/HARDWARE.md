@@ -24,8 +24,7 @@ Tested on one L99 with keyboard firmware 1.06, on 2026-12-25.
   Set to 1 minute and running on battery, it also fell asleep and woke without
   lag. The other values have not been tried.
 - **Not tested:** key locks (they share the response time packet), and most
-  lighting effects. Music was confirmed by gregbrunk on
-  another L99.
+  lighting effects.
 - The same profile sent over the dongle and over the cable leaves the same
   keymaps, colours and lighting on the keyboard.
 
@@ -53,6 +52,26 @@ the digits type into the focused window. The L99 has no numpad of its own.
   minutes, although its sleep timer was set to 5. The service therefore pauses
   wireless updates after a minute without input on the computer.
 - The page always says degrees Celsius. The label is part of the page's artwork.
+
+## Music
+
+- Over the dongle, one `0B` packet per frame moves the bars on the Play page and
+  on the keys. aulal99 sends 40 frames a second.
+- The usual lighting returns by itself a few seconds after the last frame. In
+  between, every row sometimes lit up in one colour: from the top green, green,
+  orange, yellow, red. The likely cause is a clock and stats packet arriving in
+  that time, so the service waits 8 seconds and ends with empty frames.
+- gregbrunk found on another L99 that about 75 frames a second arrive, and that
+  every clock and stats packet makes the top row blink while the keys follow
+  music. The service therefore sends fewer of them during music, and only
+  between two frames.
+- The cable has its own command, `78`. One `18` opens the transaction, then each
+  frame is `78`, the levels and `02`. With 4 ms between reports, 1000 frames in a
+  row arrived at 33 a second.
+- The wired keyboard now and then refuses a command with `FF` in byte 3, at any
+  pace. Sending the same command again worked every time, usually at once. Going
+  on with a new `18` after a refused `02` did not: everything was refused for 2
+  seconds.
 
 ## Reading settings back (cable only)
 

@@ -36,12 +36,12 @@ pub enum LinkError {
         packet: usize,
     },
     /// The device answered, but not as expected.
-    #[error("{what}: {source}")]
+    #[error("{what}: {reason}")]
     Reply {
         /// What was being done.
         what: String,
         /// What was wrong with the answer.
-        source: ReplyError,
+        reason: ReplyError,
     },
     /// The keyboard interface failed.
     #[error(transparent)]

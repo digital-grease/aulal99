@@ -7,19 +7,23 @@ mod buttons;
 pub mod config;
 mod live;
 mod presence;
+mod sound;
 pub mod weather;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use l99_link::{Cable, Keyboard, LinkError};
 use l99_proto::change::{Change, Stats};
+use l99_proto::music::{BANDS, Frame, Lights};
 
 use crate::edit;
-use config::{Button, Config};
+use config::{Button, Config, Music};
+use sound::{Bars, Sound};
 
 const TICK: Duration = Duration::from_millis(250);
 /// How long to leave a keyboard alone that did not answer.
@@ -30,6 +34,21 @@ const NUDGE: Duration = Duration::from_secs(20);
 const NUDGE_GAP: Duration = Duration::from_millis(300);
 /// How long the computer goes unused before wireless updates pause.
 const AWAY: Duration = Duration::from_mins(1);
+/// Time between two frames of music. AULA's driver manages twice as many over
+/// the dongle, which would leave less room for keystrokes.
+const FRAME: Duration = Duration::from_millis(25);
+/// Empty frames at the end, a few in case the radio loses one.
+const LAST_FRAMES: usize = 8;
+/// How long music keeps the keyboard to itself before others get a turn.
+const TURN: Duration = Duration::from_secs(1);
+/// Give up after this many turns without an answer.
+const SILENT_TURNS: usize = 3;
+/// Each update makes the key lights blink while they follow music, so send
+/// fewer of them.
+const LIVE_DURING_MUSIC: Duration = Duration::from_secs(30);
+/// How long the keyboard may take to go back to its usual lighting. An update
+/// during that time lights up every row.
+const AFTER_MUSIC: Duration = Duration::from_secs(8);
 const WEATHER_AGE: Duration = Duration::from_mins(15);
 const WEATHER_RETRY: Duration = Duration::from_mins(1);
 
@@ -40,6 +59,10 @@ struct Shared {
     weather: Mutex<weather::Now>,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
+    /// Until then, the key lights are following music.
+    lights_busy: Mutex<Option<Instant>>,
+    /// Updates to send between two frames of music, which hides them best.
+    queued: Mutex<VecDeque<Stats>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -60,13 +83,13 @@ pub fn run() -> Result<()> {
     // Actions run on their own thread, so that a slow one cannot delay the next
     // tap, and because they use the desktop connection's runtime themselves.
     let (send, taps) = mpsc::channel();
-    let (for_actions, for_weather, for_presence) =
-        (Arc::clone(&shared), Arc::clone(&shared), Arc::clone(&shared));
+    let [for_actions, for_weather, for_presence, for_music] = std::array::from_fn(|_| Arc::clone(&shared));
     let helpers = [
         thread::spawn(move || listen_for_taps(&send)),
         thread::spawn(move || perform_taps(&for_actions, &taps)),
         thread::spawn(move || watch_weather(&for_weather)),
         thread::spawn(move || watch_presence(&for_presence.away)),
+        thread::spawn(move || follow_music(&for_music)),
     ];
     say!("Running. Settings: {}", path.display());
 
@@ -159,12 +182,116 @@ fn watch_presence(away: &Arc<AtomicBool>) {
     }
 }
 
+/// Opens the keyboard, unless that would keep it awake for nobody.
+fn reach(shared: &Shared) -> Result<Option<Keyboard>, LinkError> {
+    // Every packet over the dongle restarts the keyboard's sleep timer.
+    if !shared.away.load(Ordering::Relaxed) {
+        return Keyboard::open().map(Some);
+    }
+    match Cable::open() {
+        Err(LinkError::NotFound(_)) => Ok(None),
+        cable => cable.map(|cable| Some(Keyboard::Cable(cable))),
+    }
+}
+
+fn follow_music(shared: &Shared) {
+    let mut problem = None;
+    loop {
+        let music = lock(&shared.config).music;
+        if let Some(music) = music {
+            let result = listen_to_music(shared, music);
+            let new = result.err().map(|e| format!("Music: {e:#}"));
+            if new.is_some() && new != problem {
+                eprintln!("{}", new.as_deref().unwrap_or_default());
+            }
+            if new.is_some() {
+                sleep(RETRY);
+            }
+            problem = new;
+        }
+        sleep(TICK);
+    }
+}
+
+/// Listens until the settings change.
+fn listen_to_music(shared: &Shared, music: Music) -> Result<()> {
+    let sound = Sound::listen(None)?;
+    let mut bars = Bars::new();
+    while lock(&shared.config).music == Some(music) {
+        ensure!(!sound.ended(), "pw-record stopped");
+        if sound.playing()
+            && let Some(keyboard) = reach(shared)?
+        {
+            show_music(shared, &sound, &mut bars, music.lights(), keyboard)?;
+        }
+        sleep(TICK);
+    }
+    Ok(())
+}
+
+/// Sends frames until the music ends, or something else needs attention.
+fn show_music(
+    shared: &Shared,
+    sound: &Sound,
+    bars: &mut Bars,
+    lights: Lights,
+    mut keyboard: Keyboard,
+) -> Result<()> {
+    let mut last = Instant::now();
+    let mut updated = Instant::now();
+    let mut silent_turns = 0;
+    lock(&shared.queued).clear();
+    loop {
+        let mut answered = false;
+        let turn = Instant::now();
+        if lights != Lights::Off {
+            *lock(&shared.lights_busy) = Some(turn + TURN + AFTER_MUSIC);
+        }
+        while turn.elapsed() < TURN {
+            sleep(FRAME.saturating_sub(last.elapsed()));
+            let levels = bars.update(&sound.samples(), last.elapsed());
+            last = Instant::now();
+            answered |= keyboard.play(&Frame { lights, levels })?;
+            // Only while enough frames will follow to cover it up.
+            if sound.audible()
+                && updated.elapsed() > NUDGE_GAP
+                && let Some(stats) = lock(&shared.queued).pop_front()
+            {
+                // A lost update does not matter, the next one comes soon.
+                _ = keyboard.apply(&Change::Clock(edit::clock_now()?, Some(stats)));
+                updated = Instant::now();
+            }
+        }
+        let wireless = matches!(keyboard, Keyboard::Dongle(_));
+        silent_turns = if answered { 0 } else { silent_turns + 1 };
+        if silent_turns == SILENT_TURNS {
+            ensure!(!wireless, LinkError::Asleep);
+            bail!("the keyboard keeps refusing");
+        }
+        let changed = lock(&shared.config).music.map(Music::lights) != Some(lights);
+        let keep_awake = !wireless || !shared.away.load(Ordering::Relaxed);
+        if changed || !sound.playing() || !keep_awake {
+            // The keyboard shows the last frame for a while, so leave it empty.
+            for _ in 0..LAST_FRAMES {
+                sleep(FRAME);
+                keyboard.play(&Frame { lights, levels: [0; BANDS] })?;
+            }
+            return Ok(());
+        }
+        drop(keyboard);
+        // Whoever is waiting for the keyboard gets it now.
+        sleep(FRAME);
+        keyboard = Keyboard::find()?;
+    }
+}
+
 /// Sends the clock and load to the screen at intervals.
 #[derive(Default)]
 struct LiveFeed {
     cpu: live::Cpu,
     gpu: live::Gpu,
     due: Option<Instant>,
+    sent: Option<Instant>,
     nudge_due: Option<Instant>,
     /// The last problem, so that it is reported once and not every time.
     problem: Option<String>,
@@ -175,6 +302,13 @@ impl LiveFeed {
     fn update(&mut self, shared: &Shared) {
         let settings = lock(&shared.config).live.clone();
         if !settings.enabled || self.due.is_some_and(|due| Instant::now() < due) {
+            return;
+        }
+        if lock(&shared.lights_busy).is_some_and(|until| Instant::now() < until) {
+            if self.sent.is_none_or(|sent| sent.elapsed() > LIVE_DURING_MUSIC) {
+                *lock(&shared.queued) = self.measure(shared, true).into();
+                self.sent = Some(Instant::now());
+            }
             return;
         }
         let wait = match self.send(shared) {
@@ -204,16 +338,23 @@ impl LiveFeed {
 
     /// Returns whether there was a reason to send anything.
     fn send(&mut self, shared: &Shared) -> Result<bool> {
-        // Every packet over the dongle keeps the keyboard awake, so stay silent
-        // while nobody is there and let its sleep timer run out.
-        let keyboard = if shared.away.load(Ordering::Relaxed) {
-            match Cable::open() {
-                Err(LinkError::NotFound(_)) => return Ok(false),
-                cable => Keyboard::Cable(cable?),
+        let Some(keyboard) = reach(shared)? else { return Ok(false) };
+        let nudge = self.nudge_due.is_none_or(|due| Instant::now() >= due);
+        for (index, stats) in self.measure(shared, nudge).into_iter().enumerate() {
+            if index > 0 {
+                sleep(NUDGE_GAP);
             }
-        } else {
-            Keyboard::open()?
-        };
+            keyboard.apply(&Change::Clock(edit::clock_now()?, Some(stats)))?;
+        }
+        if nudge {
+            self.nudge_due = Some(Instant::now() + NUDGE);
+        }
+        self.sent = Some(Instant::now());
+        Ok(true)
+    }
+
+    /// The figures to send now, one after the other.
+    fn measure(&mut self, shared: &Shared, nudge: bool) -> Vec<Stats> {
         let weather = *lock(&shared.weather);
         let stats = Stats {
             cpu: self.cpu.load(),
@@ -226,13 +367,7 @@ impl LiveFeed {
         // seems to pass on only what changed since the last update. Weather that
         // stays the same would never replace the placeholder, so change it
         // briefly now and then.
-        if weather != weather::Now::default() && self.nudge_due.is_none_or(|due| Instant::now() >= due) {
-            keyboard.apply(&Change::Clock(edit::clock_now()?, Some(nudged(stats))))?;
-            self.nudge_due = Some(Instant::now() + NUDGE);
-            sleep(NUDGE_GAP);
-        }
-        keyboard.apply(&Change::Clock(edit::clock_now()?, Some(stats)))?;
-        Ok(true)
+        if nudge && weather != weather::Now::default() { vec![nudged(stats), stats] } else { vec![stats] }
     }
 }
 

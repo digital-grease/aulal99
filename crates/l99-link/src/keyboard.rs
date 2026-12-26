@@ -3,6 +3,7 @@
 
 //! The keyboard's settings channel, over the cable or the 2.4G dongle.
 
+use std::cell::Cell;
 use std::env;
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -16,6 +17,7 @@ use hidapi::{HidApi, HidDevice};
 use l99_proto::cable::{self, Area, REPORT_LEN, Report, Step};
 use l99_proto::change::Change;
 use l99_proto::dongle::{self, PACKET_LEN, Packet};
+use l99_proto::music::Frame;
 
 use crate::LinkError;
 
@@ -26,6 +28,11 @@ const INTERFACE: &str = "03";
 
 /// The vendor driver leaves this long between reports on the cable.
 const CABLE_GAP: Duration = Duration::from_millis(35);
+/// Music has to move faster. Its frames are not stored, so a lost one is harmless.
+const MUSIC_GAP: Duration = Duration::from_millis(4);
+/// The wired keyboard refuses a command now and then, and accepts it when it is
+/// sent again.
+const CABLE_ATTEMPTS: usize = 5;
 const READ_ATTEMPTS: usize = 3;
 /// How often a dongle packet is sent before giving up on it.
 const DONGLE_ATTEMPTS: usize = 3;
@@ -89,16 +96,42 @@ impl Keyboard {
     ///
     /// Fails when the keyboard is in neither mode, asleep or switched off.
     pub fn open() -> Result<Self, LinkError> {
+        let keyboard = Self::find()?;
+        if let Self::Dongle(dongle) = &keyboard {
+            dongle.battery()?;
+        }
+        Ok(keyboard)
+    }
+
+    /// Like [`Keyboard::open`], but over the dongle the keyboard may still be
+    /// asleep or switched off.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is neither a wired keyboard nor a dongle.
+    pub fn find() -> Result<Self, LinkError> {
         match Cable::open() {
             Err(LinkError::NotFound(_)) => {}
             other => return other.map(Self::Cable),
         }
-        let dongle = Dongle::open().map_err(|e| match e {
+        Dongle::open().map(Self::Dongle).map_err(|e| match e {
             LinkError::NotFound(_) => LinkError::NotFound("keyboard, on the cable or the 2.4G dongle"),
             other => other,
-        })?;
-        dongle.battery()?;
-        Ok(Self::Dongle(dongle))
+        })
+    }
+
+    /// Shows one frame of music levels, without waiting for an answer over the
+    /// dongle. Returns whether the keyboard has answered since the last frame,
+    /// or over the cable, whether it accepted this one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the device is gone.
+    pub fn play(&self, frame: &Frame) -> Result<bool, LinkError> {
+        match self {
+            Self::Cable(cable) => cable.play(frame),
+            Self::Dongle(dongle) => dongle.stream(&frame.dongle()),
+        }
     }
 
     /// Makes one change.
@@ -109,14 +142,21 @@ impl Keyboard {
     /// be half made; making it again is safe.
     pub fn apply(&self, change: &Change) -> Result<(), LinkError> {
         match self {
-            Self::Cable(cable) => cable.write_all(change.name(), &change.cable()),
+            Self::Cable(cable) => {
+                cable.playing.set(false);
+                cable.write_all(change.name(), &change.cable(), CABLE_GAP)
+            }
             Self::Dongle(dongle) => dongle.write_all(change.name(), &change.dongle()),
         }
     }
 }
 
 /// The keyboard in wired mode.
-pub struct Cable(Channel);
+pub struct Cable {
+    channel: Channel,
+    /// The open transaction accepts music.
+    playing: Cell<bool>,
+}
 
 impl Cable {
     /// Opens the wired keyboard.
@@ -125,7 +165,8 @@ impl Cable {
     ///
     /// Fails when it is not in wired mode, or access is denied.
     pub fn open() -> Result<Self, LinkError> {
-        open(CABLE_ID, "keyboard in wired mode").map(Self)
+        let channel = open(CABLE_ID, "keyboard in wired mode")?;
+        Ok(Self { channel, playing: Cell::new(false) })
     }
 
     /// Reads one area of the keyboard's settings. Changes nothing.
@@ -151,60 +192,81 @@ impl Cable {
         // Always close the transaction, even after a failed read.
         let end = self.acknowledged(cable::COMMIT);
         let what = || format!("reading {}", area.name());
-        cable::finish_read(area, &blocks?, &end?).map_err(|source| LinkError::Reply { what: what(), source })
+        cable::finish_read(area, &blocks?, &end?).map_err(|reason| LinkError::Reply { what: what(), reason })
     }
 
     fn read_blocks(&self, area: Area) -> Result<Vec<Report>, LinkError> {
         let wanted = usize::from(area.blocks()) + 1;
-        self.write(&cable::command(area.read_opcode(), area.blocks()))?;
-        let first = self.receive()?;
+        self.write(&cable::command(area.read_opcode(), area.blocks()), CABLE_GAP)?;
+        let first = self.receive(CABLE_GAP)?;
         // Some areas answer with an ack first, others with data straight away.
         let mut blocks = if cable::is_ack(&first, area.read_opcode()) { Vec::new() } else { vec![first] };
         while blocks.len() < wanted {
-            blocks.push(self.receive()?);
+            blocks.push(self.receive(CABLE_GAP)?);
         }
         Ok(blocks)
     }
 
-    fn acknowledged(&self, opcode: u8) -> Result<Report, LinkError> {
-        self.write(&cable::command(opcode, 0))?;
-        let reply = self.receive()?;
-        if cable::is_ack(&reply, opcode) {
-            return Ok(reply);
+    fn play(&self, frame: &Frame) -> Result<bool, LinkError> {
+        let begin = || self.ask(&cable::command(cable::BEGIN, 0), "music", MUSIC_GAP).map(|_| ());
+        let result = if self.playing.get() { Ok(()) } else { begin() }
+            .and_then(|()| self.write_all("music", &frame.cable(), MUSIC_GAP));
+        self.playing.set(result.is_ok());
+        match result {
+            Err(LinkError::Reply { .. }) => Ok(false),
+            other => other.map(|()| true),
         }
-        Err(LinkError::Reply {
-            what: format!("command {opcode:#04x}"),
-            source: l99_proto::ReplyError::Unexpected(reply[..8].to_vec()),
-        })
     }
 
-    fn write_all(&self, what: &'static str, steps: &[Step]) -> Result<(), LinkError> {
+    fn acknowledged(&self, opcode: u8) -> Result<Report, LinkError> {
+        self.ask(&cable::command(opcode, 0), &format!("command {opcode:#04x}"), CABLE_GAP)
+    }
+
+    fn write_all(&self, what: &'static str, steps: &[Step], gap: Duration) -> Result<(), LinkError> {
         for step in steps {
-            self.write(&step.report)?;
-            if !step.acked {
-                continue;
-            }
-            let reply = self.receive()?;
-            if !cable::is_ack(&reply, step.report[1]) {
-                let source = l99_proto::ReplyError::Unexpected(reply[..8].to_vec());
-                return Err(LinkError::Reply { what: what.into(), source });
+            if step.acked {
+                self.ask(&step.report, what, gap)?;
+            } else {
+                self.write(&step.report, gap)?;
             }
         }
         Ok(())
     }
 
-    fn write(&self, report: &Report) -> Result<(), LinkError> {
-        sleep(CABLE_GAP);
+    /// Sends a command until the keyboard accepts it. Repeating one that was
+    /// refused is safe, because it had no effect.
+    fn ask(&self, report: &Report, what: &str, gap: Duration) -> Result<Report, LinkError> {
+        let mut reply = self.ask_once(report, gap)?;
+        for _ in 1..CABLE_ATTEMPTS {
+            if cable::is_ack(&reply, report[1]) {
+                break;
+            }
+            reply = self.ask_once(report, gap)?;
+        }
+        if cable::is_ack(&reply, report[1]) {
+            return Ok(reply);
+        }
+        let reason = l99_proto::ReplyError::Unexpected(reply[..8].to_vec());
+        Err(LinkError::Reply { what: what.into(), reason })
+    }
+
+    fn ask_once(&self, report: &Report, gap: Duration) -> Result<Report, LinkError> {
+        self.write(report, gap)?;
+        self.receive(gap)
+    }
+
+    fn write(&self, report: &Report, gap: Duration) -> Result<(), LinkError> {
+        sleep(gap);
         // The channel has no report IDs, which hidraw expects as a leading 0.
         let mut buffer = [0; REPORT_LEN + 1];
         buffer[1..].copy_from_slice(report);
-        Ok(self.0.device.send_feature_report(&buffer)?)
+        Ok(self.channel.device.send_feature_report(&buffer)?)
     }
 
-    fn receive(&self) -> Result<Report, LinkError> {
-        sleep(CABLE_GAP);
+    fn receive(&self, gap: Duration) -> Result<Report, LinkError> {
+        sleep(gap);
         let mut buffer = [0; REPORT_LEN + 1];
-        self.0.device.get_feature_report(&mut buffer)?;
+        self.channel.device.get_feature_report(&mut buffer)?;
         let mut report = [0; REPORT_LEN];
         report.copy_from_slice(&buffer[1..]);
         Ok(report)
@@ -236,7 +298,7 @@ impl Dongle {
         let query = dongle::battery_query();
         let reply = self.send_until_echoed(&query)?.ok_or(LinkError::Asleep)?;
         dongle::battery_percent(&reply)
-            .map_err(|source| LinkError::Reply { what: "battery query".into(), source })
+            .map_err(|reason| LinkError::Reply { what: "battery query".into(), reason })
     }
 
     fn write_all(&self, what: &'static str, packets: &[Packet]) -> Result<(), LinkError> {
@@ -246,6 +308,24 @@ impl Dongle {
             }
         }
         Ok(())
+    }
+
+    /// Sends a packet without waiting. Returns whether an echo of an earlier
+    /// one has arrived.
+    fn stream(&self, packet: &Packet) -> Result<bool, LinkError> {
+        let mut answered = false;
+        let mut buffer = [0; PACKET_LEN + 1];
+        loop {
+            let read = self.0.device.read_timeout(&mut buffer, 0)?;
+            if read == 0 {
+                break;
+            }
+            answered |= dongle::echoes(packet, &buffer[..read]).unwrap_or(false);
+        }
+        buffer = [0; PACKET_LEN + 1];
+        buffer[1..].copy_from_slice(packet);
+        self.0.device.write(&buffer)?;
+        Ok(answered)
     }
 
     /// Repeats a packet that gets no reply, since the radio loses one now and
@@ -310,5 +390,33 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         assert_eq!(dongle, Some(PathBuf::from("/dev/hidraw3")));
         assert_eq!(cable, None);
+    }
+
+    /// Shows moving bars for 15 seconds. The usual lighting returns by itself.
+    #[test]
+    #[ignore = "needs the keyboard, wired or on 2.4G"]
+    fn the_keyboard_keeps_up_with_music() {
+        use l99_proto::music::{BANDS, COLORS, Lights};
+
+        let keyboard = Keyboard::open().unwrap();
+        let start = Instant::now();
+        let (mut frames, mut missed, mut in_a_row, mut longest) = (0, 0, 0, 0);
+        while start.elapsed() < Duration::from_secs(15) {
+            let mut levels = [0; BANDS];
+            levels[frames / 2 % BANDS] = 80;
+            let answered = keyboard.play(&Frame { lights: Lights::Up(COLORS[0]), levels }).unwrap();
+            frames += 1;
+            missed += usize::from(!answered);
+            in_a_row = if answered { 0 } else { in_a_row + 1 };
+            longest = longest.max(in_a_row);
+            if matches!(keyboard, Keyboard::Dongle(_)) {
+                sleep(Duration::from_millis(25));
+            }
+        }
+        for _ in 0..8 {
+            keyboard.play(&Frame { lights: Lights::Up(COLORS[0]), levels: [0; BANDS] }).unwrap();
+        }
+        println!("{frames} frames, {missed} unanswered, at most {longest} in a row");
+        assert!(frames > 300 && longest < 10);
     }
 }
