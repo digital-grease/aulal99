@@ -4,7 +4,7 @@
 //! Finds the AULA L99 and exchanges packets with it.
 //!
 //! Only [`Keyboard::apply`] changes anything on the keyboard, and only
-//! [`Screen::store`] on the screen.
+//! [`Screen::store`] and [`UpdateMode::install`] on the screen.
 
 mod keyboard;
 mod screen;
@@ -12,7 +12,7 @@ mod update;
 
 pub use keyboard::{Cable, Dongle, Keyboard};
 pub use screen::Screen;
-pub use update::{Identity, UpdateMode};
+pub use update::{Identity, Progress, UpdateMode};
 
 use l99_proto::ReplyError;
 
@@ -27,6 +27,9 @@ pub enum LinkError {
         "the keyboard is not answering on 2.4G. Press a key to wake it, and check that it is on and set to 2.4G"
     )]
     Asleep,
+    /// The touchscreen takes no data or gives no answers.
+    #[error("the touchscreen does not answer. If that goes on, switch the keyboard off and on")]
+    Silent,
     /// The device did not answer in time.
     #[error("no answer to {0}")]
     NoAnswer(String),

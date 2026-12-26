@@ -4,7 +4,7 @@
 //! Converts pictures and animations for the touchscreen, and uploads them.
 
 use std::fs::File;
-use std::io::{BufWriter, Cursor, IsTerminal as _, Write as _};
+use std::io::{BufWriter, Cursor};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +20,8 @@ use image::{Rgb, RgbImage};
 use l99_link::{Keyboard, Screen};
 use l99_proto::screen;
 use l99_proto::upload::{HEIGHT, MAX_COLORS, Pixels, Slot, Upload, WIDTH};
+
+use crate::percent::Percent;
 
 /// The screen takes this long to draw a full frame, on top of its delay.
 const DRAWING: u32 = 30;
@@ -51,19 +53,12 @@ pub fn upload(slot: Slot, file: &Path, whole: bool, preview: Option<&Path>) -> R
 fn send(screen: &mut Screen, upload: &Upload) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-    let visible = std::io::stderr().is_terminal();
-    let mut shown = 101;
+    let mut percent = Percent::new("Uploading");
     let result = screen.store(upload, |stored| {
-        let percent = stored * 100 / upload.len();
-        if visible && percent != shown {
-            shown = percent;
-            _ = write!(std::io::stderr(), "\rUploading: {percent}%");
-        }
+        percent.show(stored, upload.len());
         !stop.load(Ordering::Relaxed)
     });
-    if visible {
-        eprintln!();
-    }
+    drop(percent);
     match result {
         Ok(true) => Ok(()),
         Ok(false) => bail!("stopped. The picture is incomplete, so upload it or another one again"),

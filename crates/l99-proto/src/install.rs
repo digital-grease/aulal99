@@ -22,7 +22,8 @@ pub const REQUEST_LEN: usize = 64;
 pub const REPLY_LEN: usize = 63;
 /// Page data per write.
 pub const CHUNK: usize = 2048;
-/// The screen reports a checksum after reading this much.
+/// The screen erases and stores this much at once, and reports a checksum after
+/// reading it.
 pub const BLOCK: usize = 0x2_0000;
 /// Size of the memory that holds the pages.
 pub const CAPACITY: usize = 0x800_0000;
@@ -132,18 +133,34 @@ pub fn restart() -> Request {
     request
 }
 
-/// A complete file with all of the screen's pages.
-pub struct Pages<'a> {
-    data: &'a [u8],
+/// A complete file with all of the screen's pages, in whole blocks.
+pub struct Pages {
+    data: Vec<u8>,
     crc: u32,
 }
 
-impl<'a> Pages<'a> {
+impl Pages {
     /// Returns nothing if the file is empty or larger than the memory.
+    ///
+    /// AULA's file ends within a block. After installs of that file by AULA's
+    /// tool and by gregbrunk's, the screen's last checksum was that of an empty
+    /// last block, so it seems to store only complete ones. The rest is
+    /// therefore filled up like erased memory.
     #[must_use]
-    pub fn new(data: &'a [u8]) -> Option<Self> {
-        let fits = !data.is_empty() && data.len() <= CAPACITY;
-        fits.then(|| Self { data, crc: crc32(0, data) })
+    pub fn new(mut data: Vec<u8>) -> Option<Self> {
+        if data.is_empty() || data.len() > CAPACITY {
+            return None;
+        }
+        data.resize(data.len().next_multiple_of(BLOCK), 0xFF);
+        let crc = crc32(0, &data);
+        Some(Self { data, crc })
+    }
+
+    /// Number of bytes, always whole blocks.
+    #[must_use]
+    #[allow(clippy::len_without_is_empty, reason = "never empty")]
+    pub const fn len(&self) -> usize {
+        self.data.len()
     }
 
     /// The file's checksum, in the screen's own kind.
@@ -211,8 +228,7 @@ pub enum Report {
     Done {
         /// Whether it considers its pages the same as the file.
         same: bool,
-        /// The checksum of its pages. With a [`Chip::Gd5f1gq4`] it also covers
-        /// what follows them, so it is no use there.
+        /// The checksum of everything it read.
         crc: u32,
     },
 }
@@ -237,7 +253,7 @@ pub fn report(reply: &[u8]) -> Result<Report, ReplyError> {
 
 /// Compares the screen's checksums with a file, block by block.
 pub struct Comparison<'a> {
-    pages: &'a Pages<'a>,
+    pages: &'a Pages,
     /// Checksum of the screen's data so far, and where it ends.
     screen: u32,
     end: usize,
@@ -247,13 +263,13 @@ pub struct Comparison<'a> {
 impl<'a> Comparison<'a> {
     /// Starts at the beginning of the file.
     #[must_use]
-    pub const fn new(pages: &'a Pages<'a>) -> Self {
+    pub const fn new(pages: &'a Pages) -> Self {
         Self { pages, screen: 0, end: 0, different: Vec::new() }
     }
 
     /// Adds a checksum that covers the screen's data up to `end`.
     pub fn add(&mut self, end: usize, crc: u32) {
-        let data = self.pages.data;
+        let data = &self.pages.data;
         if end <= self.end || end > data.len() {
             return;
         }
@@ -349,7 +365,7 @@ mod tests {
         assert!(check_addressing(&bytes::<REPLY_LEN>("7f")).is_ok());
         assert!(check_addressing(&bytes::<REPLY_LEN>("7e")).is_err());
         assert_eq!(restart(), bytes("4f0080000800000000000000353a1777"));
-        let pages = Pages { data: &vec![0; 127_599_044], crc: 0x4DEE_F87B };
+        let pages = Pages { data: vec![0; 127_599_044], crc: 0x4DEE_F87B };
         assert_eq!(pages.ask_checksums(), bytes("6e00000000c4019b077bf8ee4dbd4876a6"));
         assert_eq!(pages.chunks(), 62_305);
         let last = pages.write(62_304).unwrap();
@@ -360,15 +376,27 @@ mod tests {
     #[test]
     fn writes_state_their_place_and_checksum() {
         let data: Vec<u8> = (0..5000_u32).map(|i| i.to_le_bytes()[0]).collect();
-        let pages = Pages::new(&data).unwrap();
+        let pages = Pages::new(data.clone()).unwrap();
         let packet = pages.write(1).unwrap();
         assert_eq!(packet[..8], bytes::<8>("6c00080000010008"));
         assert_eq!(packet[8..2056], data[2048..4096]);
         assert_eq!(packet[2056..], crc32(0, &packet[..2056]).to_le_bytes());
         assert!(is_written(1, &bytes::<REPLY_LEN>("7c01")));
         assert!(!is_written(1, &bytes::<REPLY_LEN>("7c00")));
-        assert!(Pages::new(&[]).is_none());
-        assert!(Pages::new(&vec![0; CAPACITY + 1]).is_none());
+        assert!(Pages::new(Vec::new()).is_none());
+        assert!(Pages::new(vec![0; CAPACITY + 1]).is_none());
+    }
+
+    #[test]
+    fn the_last_block_is_filled_up_like_erased_memory() {
+        let pages = Pages::new(vec![5; BLOCK + 3000]).unwrap();
+        assert_eq!((pages.len(), pages.chunks()), (BLOCK * 2, 128));
+        let chunk = pages.write(65).unwrap();
+        assert_eq!((chunk[8 + 951], chunk[8 + 952]), (5, 0xFF));
+        assert!(pages.write(127).unwrap()[8..8 + CHUNK].iter().all(|byte| *byte == 0xFF));
+        assert_eq!(pages.write(128), None);
+        assert_eq!(pages.crc(), crc32(crc32(0, &vec![5; BLOCK + 3000]), &vec![0xFF; BLOCK - 3000]));
+        assert_eq!(Pages::new(vec![5; BLOCK]).unwrap().len(), BLOCK);
     }
 
     #[test]
@@ -387,7 +415,7 @@ mod tests {
         let mut on_screen = data.clone();
         on_screen[BLOCK + 5] ^= 1;
         on_screen[BLOCK * 4 - 1] ^= 0x80;
-        let pages = Pages::new(&data).unwrap();
+        let pages = Pages::new(data).unwrap();
         let mut comparison = Comparison::new(&pages);
         for end in (1..=6).map(|i| i * BLOCK) {
             comparison.add(end, crc32(0, &on_screen[..end]));

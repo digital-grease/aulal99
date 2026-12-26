@@ -114,9 +114,22 @@ checksum for every block. gregbrunk found on another L99 that:
 - The screen reads back all of its pages in 23 seconds and reports a checksum for
   every 128 KB. On 2026-12-25 everything matched AULA's reset package 2026.5.25,
   except the 60 blocks that hold our photo and animation.
+- AULA's file ends within a 128 KB block. gregbrunk published the last checksum
+  that the screen reported right after two installs of it, one by AULA's tool. It
+  is the checksum of the file with its last 65,988 bytes replaced by `FF`, which
+  is erased memory. The screen seems to store only complete blocks at that point.
+  Whether it stores the rest later is unknown. On our screen, as delivered, the
+  end was there. aulal99 fills the file up with `FF` to a complete block.
+- **Installing pages works.** On 2026-12-26 aulal99 installed AULA's file in 4
+  minutes 7 seconds, with all 62,336 writes accepted at once. All 974 blocks read
+  back the same, including the last one. The screen then restarted by itself. This
+  replaces the photo, background and animation as well.
 - The usual Linux serial driver works. The screen restarts by itself after the
   command for it.
 - The keyboard keeps typing while its screen is in update mode.
+- After the screen has restarted, the keyboard ignores taps on the Numpad page
+  until it is switched off and on: the page works, but no key arrives over USB.
+  AULA's instructions ask for this restart too.
 - AULA's own screen reset program works as a way back from a Windows 11 virtual
   machine (QEMU, screen passed through as a USB device). Checked on 2026-12-26 up
   to the Start button, which turned active within 10 seconds. It was not pressed.
@@ -135,3 +148,14 @@ checksum for every block. gregbrunk found on another L99 that:
 ## The touchscreen (cable only)
 
 It answers variable reads, in both wired and 2.4G mode while the cable is in.
+- **Its serial port can lock up.** On 2026-12-26 a test read the page number four
+  times a second while the Numpad was opened and tapped. The screen then took no
+  more data, and every later write timed out, for at least 5 minutes. The page
+  itself and its taps went on working. ElliottSancrant reports the same on
+  Windows and Ubuntu, also after taps, and found that longer gaps help. Switching
+  the keyboard off and on helped.
+- While it was locked up, every `aulal99 status` took half a minute, because Linux
+  waits that long for unsent data before it closes a serial port. The USB
+  controller keeps trying meanwhile. A wireless mouse with its receiver on the
+  same dock lost its connection in those minutes, perhaps because of that.
+  aulal99 now throws unsent data away before it closes the port.

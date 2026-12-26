@@ -25,6 +25,14 @@ const STORE_WAIT: Duration = Duration::from_secs(3);
 /// An open connection to the touchscreen.
 pub struct Screen(TTYPort);
 
+/// The screen sometimes stops taking data. Closing the port would then wait half
+/// a minute for it, while the USB controller keeps trying.
+impl Drop for Screen {
+    fn drop(&mut self) {
+        _ = self.0.clear(ClearBuffer::Output);
+    }
+}
+
 impl Screen {
     /// Opens the touchscreen.
     ///
@@ -46,7 +54,10 @@ impl Screen {
         match self.read_once(address, count) {
             Err(LinkError::NoAnswer(_)) => {
                 self.0.clear(ClearBuffer::Input)?;
-                self.read_once(address, count)
+                self.read_once(address, count).map_err(|e| match e {
+                    LinkError::NoAnswer(_) => LinkError::Silent,
+                    other => other,
+                })
             }
             other => other,
         }
@@ -83,7 +94,7 @@ impl Screen {
 
     fn store_step(&mut self, step: &Step<'_>) -> Result<(), LinkError> {
         let what = "storing on the screen";
-        self.0.write_all(&step.request())?;
+        self.send(&step.request())?;
         for confirmed in [Step::is_received, Step::is_confirmed] {
             let reply = self.frame(what)?;
             let body = screen::reply_body(&reply)
@@ -98,7 +109,7 @@ impl Screen {
 
     fn read_once(&mut self, address: u16, count: u8) -> Result<Vec<u16>, LinkError> {
         let what = format!("a read of screen address {address:#06x}");
-        self.0.write_all(&screen::read_request(address, count))?;
+        self.send(&screen::read_request(address, count))?;
         let deadline = Instant::now() + REPLY_WAIT;
         while Instant::now() < deadline {
             let rest = self.frame(&what)?;
@@ -122,6 +133,13 @@ impl Screen {
         let mut rest = vec![0; len];
         self.fill(&mut rest, what)?;
         Ok(rest)
+    }
+
+    fn send(&mut self, data: &[u8]) -> Result<(), LinkError> {
+        self.0.write_all(data).map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => LinkError::Silent,
+            _ => e.into(),
+        })
     }
 
     fn fill(&mut self, buffer: &mut [u8], what: &str) -> Result<(), LinkError> {
@@ -169,6 +187,17 @@ fn find(class: &Path) -> Option<(PathBuf, bool)> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_screen_is_asked_twice_and_then_reported() {
+        let (mut theirs, mut ours) = TTYPort::pair().unwrap();
+        ours.set_timeout(Duration::from_millis(20)).unwrap();
+        let mut screen = Screen(ours);
+        assert!(matches!(screen.read(screen::PAGE, 1), Err(LinkError::Silent)));
+        let mut asked = [0; 20];
+        theirs.read_exact(&mut asked).unwrap();
+        assert_eq!(asked[..10], asked[10..]);
+    }
 
     #[test]
     fn the_screen_is_found_by_usb_id_among_other_ports() {

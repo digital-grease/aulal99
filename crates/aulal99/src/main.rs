@@ -14,6 +14,7 @@ macro_rules! say {
 mod backup;
 mod edit;
 mod pages;
+mod percent;
 mod picture;
 mod service;
 
@@ -149,6 +150,19 @@ enum PageCommand {
     /// Compare the screen's pages with a file. Changes nothing.
     Check {
         /// A complete file with the screen's pages.
+        file: PathBuf,
+        /// Save what the screen answered.
+        #[arg(long, value_name = "FILE")]
+        log: Option<PathBuf>,
+    },
+    /// Replace all of the screen's pages. Takes about 5 minutes.
+    ///
+    /// Your photo, background and animation are part of the pages, so they are
+    /// replaced too. For now only AULA's own file is accepted, from its reset
+    /// package of 2026-05-25. If an install fails, the screen stays in update
+    /// mode, and you can run this again.
+    Install {
+        /// AULA's file with the screen's pages.
         file: PathBuf,
         /// Save what the screen answered.
         #[arg(long, value_name = "FILE")]
@@ -348,6 +362,7 @@ fn run(command: Command) -> Result<()> {
             picture::upload(slot, &file, whole, preview.as_deref())
         }
         Command::Pages(PageCommand::Check { file, log }) => pages::check(&file, log.as_deref()),
+        Command::Pages(PageCommand::Install { file, log }) => pages::install(&file, log.as_deref()),
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }
