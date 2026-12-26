@@ -3,6 +3,12 @@
 
 //! The keyboard's settings channel, over the cable or the 2.4G dongle.
 
+use std::env;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -16,7 +22,7 @@ use crate::LinkError;
 const CABLE_ID: (u16, u16) = (0x0C45, 0x800A);
 const DONGLE_ID: (u16, u16) = (0x05AC, 0x024F);
 /// The settings channel's interface on both. The others carry keystrokes.
-const INTERFACE: i32 = 3;
+const INTERFACE: &str = "03";
 
 /// The vendor driver leaves this long between reports on the cable.
 const CABLE_GAP: Duration = Duration::from_millis(35);
@@ -26,13 +32,45 @@ const DONGLE_ATTEMPTS: usize = 3;
 const DONGLE_GAP: Duration = Duration::from_millis(5);
 const DONGLE_WAIT: Duration = Duration::from_millis(500);
 
-fn open((vendor, product): (u16, u16), what: &'static str) -> Result<HidDevice, LinkError> {
+/// An open settings channel. The lock keeps another aulal99 process from using
+/// it at the same time, which would mix up their transactions.
+struct Channel {
+    device: HidDevice,
+    _lock: File,
+}
+
+fn open(id: (u16, u16), what: &'static str) -> Result<Channel, LinkError> {
+    let folder = env::var_os("XDG_RUNTIME_DIR").map_or_else(env::temp_dir, PathBuf::from);
+    let lock = File::create(folder.join("aulal99.lock"))?;
+    lock.lock()?;
+    let node = find(Path::new("/sys/class/hidraw"), id).ok_or(LinkError::NotFound(what))?;
+    let node = CString::new(node.into_os_string().into_vec()).map_err(std::io::Error::from)?;
+    Ok(Channel { device: hidapi()?.open_path(&node)?, _lock: lock })
+}
+
+/// Creating this lists every device, which is slow, so it is done only once.
+fn hidapi() -> Result<&'static HidApi, LinkError> {
+    static API: OnceLock<HidApi> = OnceLock::new();
+    if let Some(api) = API.get() {
+        return Ok(api);
+    }
     let api = HidApi::new()?;
-    let info = api
-        .device_list()
-        .find(|d| (d.vendor_id(), d.product_id(), d.interface_number()) == (vendor, product, INTERFACE))
-        .ok_or(LinkError::NotFound(what))?;
-    Ok(info.open_device(&api)?)
+    Ok(API.get_or_init(|| api))
+}
+
+/// Finds the settings interface of a USB device. The service does this every
+/// few seconds, and asking hidapi each time took a tenth of a second of
+/// processor time.
+fn find(class: &Path, (vendor, product): (u16, u16)) -> Option<PathBuf> {
+    let id = format!("HID_ID=0003:{vendor:08X}:{product:08X}");
+    let nodes = fs::read_dir(class).ok()?.flatten();
+    let node = nodes.map(|node| node.path()).find(|node| {
+        let has = |file: &str, wanted: &str| {
+            fs::read_to_string(node.join(file)).is_ok_and(|text| text.lines().any(|line| line == wanted))
+        };
+        has("device/uevent", &id) && has("device/../bInterfaceNumber", INTERFACE)
+    })?;
+    Some(Path::new("/dev").join(node.file_name()?))
 }
 
 /// The keyboard, however it is connected.
@@ -78,7 +116,7 @@ impl Keyboard {
 }
 
 /// The keyboard in wired mode.
-pub struct Cable(HidDevice);
+pub struct Cable(Channel);
 
 impl Cable {
     /// Opens the wired keyboard.
@@ -121,11 +159,7 @@ impl Cable {
         self.write(&cable::command(area.read_opcode(), area.blocks()))?;
         let first = self.receive()?;
         // Some areas answer with an ack first, others with data straight away.
-        let mut blocks = if cable::is_ack(&first, area.read_opcode()) {
-            Vec::new()
-        } else {
-            vec![first]
-        };
+        let mut blocks = if cable::is_ack(&first, area.read_opcode()) { Vec::new() } else { vec![first] };
         while blocks.len() < wanted {
             blocks.push(self.receive()?);
         }
@@ -153,10 +187,7 @@ impl Cable {
             let reply = self.receive()?;
             if !cable::is_ack(&reply, step.report[1]) {
                 let source = l99_proto::ReplyError::Unexpected(reply[..8].to_vec());
-                return Err(LinkError::Reply {
-                    what: what.into(),
-                    source,
-                });
+                return Err(LinkError::Reply { what: what.into(), source });
             }
         }
         Ok(())
@@ -167,13 +198,13 @@ impl Cable {
         // The channel has no report IDs, which hidraw expects as a leading 0.
         let mut buffer = [0; REPORT_LEN + 1];
         buffer[1..].copy_from_slice(report);
-        Ok(self.0.send_feature_report(&buffer)?)
+        Ok(self.0.device.send_feature_report(&buffer)?)
     }
 
     fn receive(&self) -> Result<Report, LinkError> {
         sleep(CABLE_GAP);
         let mut buffer = [0; REPORT_LEN + 1];
-        self.0.get_feature_report(&mut buffer)?;
+        self.0.device.get_feature_report(&mut buffer)?;
         let mut report = [0; REPORT_LEN];
         report.copy_from_slice(&buffer[1..]);
         Ok(report)
@@ -181,7 +212,7 @@ impl Cable {
 }
 
 /// The 2.4G dongle.
-pub struct Dongle(HidDevice);
+pub struct Dongle(Channel);
 
 impl Dongle {
     /// Opens the dongle. The keyboard itself may still be asleep, switched
@@ -203,47 +234,44 @@ impl Dongle {
     pub fn battery(&self) -> Result<u8, LinkError> {
         self.send(&dongle::hello())?;
         let query = dongle::battery_query();
-        let reply = self.send(&query)?.ok_or(LinkError::Asleep)?;
-        dongle::battery_percent(&reply).map_err(|source| LinkError::Reply {
-            what: "battery query".into(),
-            source,
-        })
+        let reply = self.send_until_echoed(&query)?.ok_or(LinkError::Asleep)?;
+        dongle::battery_percent(&reply)
+            .map_err(|source| LinkError::Reply { what: "battery query".into(), source })
     }
 
-    /// Sends every packet until the keyboard echoes it. Repeating one is safe,
-    /// because each states its own position in the table.
     fn write_all(&self, what: &'static str, packets: &[Packet]) -> Result<(), LinkError> {
         for (index, packet) in packets.iter().enumerate() {
-            let mut answered = false;
-            for _ in 0..DONGLE_ATTEMPTS {
-                answered = self.send(packet)?.is_some();
-                if answered {
-                    break;
-                }
-            }
-            if !answered {
-                return Err(LinkError::Incomplete {
-                    what,
-                    packet: index + 1,
-                });
+            if self.send_until_echoed(packet)?.is_none() {
+                return Err(LinkError::Incomplete { what, packet: index + 1 });
             }
         }
         Ok(())
+    }
+
+    /// Repeats a packet that gets no reply, since the radio loses one now and
+    /// then. That is safe, because each states its own position in the table.
+    fn send_until_echoed(&self, packet: &Packet) -> Result<Option<Packet>, LinkError> {
+        for _ in 1..DONGLE_ATTEMPTS {
+            if let Some(reply) = self.send(packet)? {
+                return Ok(Some(reply));
+            }
+        }
+        self.send(packet)
     }
 
     /// Sends a packet and returns the reply that echoes its header, if one
     /// comes.
     fn send(&self, packet: &Packet) -> Result<Option<Packet>, LinkError> {
         let mut buffer = [0; PACKET_LEN + 1];
-        while self.0.read_timeout(&mut buffer, 0)? > 0 {}
+        while self.0.device.read_timeout(&mut buffer, 0)? > 0 {}
         buffer = [0; PACKET_LEN + 1];
         buffer[1..].copy_from_slice(packet);
-        self.0.write(&buffer)?;
+        self.0.device.write(&buffer)?;
         sleep(DONGLE_GAP);
 
         let deadline = Instant::now() + DONGLE_WAIT;
         while Instant::now() < deadline {
-            let read = self.0.read_timeout(&mut buffer, 50)?;
+            let read = self.0.device.read_timeout(&mut buffer, 50)?;
             if read > 0 && dongle::echoes(packet, &buffer[..read]).unwrap_or(false) {
                 let mut reply = [0; PACKET_LEN];
                 reply.copy_from_slice(&buffer[..PACKET_LEN]);
@@ -251,5 +279,36 @@ impl Dongle {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn finds_only_the_settings_interface() {
+        let root = env::temp_dir().join(format!("aulal99-find-keyboard-{}", std::process::id()));
+        let class = root.join("class");
+        let devices = [
+            ("hidraw1", "0003:000005AC:0000024F", "00"),
+            ("hidraw2", "0003:0000046D:0000C548", "03"),
+            ("hidraw3", "0003:000005AC:0000024F", "03"),
+        ];
+        for (name, id, interface) in devices {
+            let usb = root.join(name);
+            fs::create_dir_all(usb.join("hid")).unwrap();
+            fs::create_dir_all(class.join(name)).unwrap();
+            fs::write(usb.join("bInterfaceNumber"), format!("{interface}\n")).unwrap();
+            fs::write(usb.join("hid/uevent"), format!("DRIVER=hid-generic\nHID_ID={id}\n")).unwrap();
+            symlink(usb.join("hid"), class.join(name).join("device")).unwrap();
+        }
+        let (dongle, cable) = (find(&class, DONGLE_ID), find(&class, CABLE_ID));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(dongle, Some(PathBuf::from("/dev/hidraw3")));
+        assert_eq!(cable, None);
     }
 }

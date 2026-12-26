@@ -77,10 +77,9 @@ impl Store {
             Ok(text) => toml::from_str(&text)
                 .map_err(|e| io::Error::new(ErrorKind::InvalidData, format!("profile {name}: {e}"))),
             Err(e) if e.kind() == ErrorKind::NotFound && name == DEFAULT => Ok(Profile::default()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Err(io::Error::new(
-                e.kind(),
-                format!("there is no profile called {name:?}"),
-            )),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                Err(io::Error::new(e.kind(), format!("there is no profile called {name:?}")))
+            }
             Err(e) => Err(e),
         }
     }
@@ -146,13 +145,7 @@ mod tests {
             assert!(store.save(name, &profile).is_err(), "{name:?}");
         }
         fs::write(store.path("work").unwrap(), "[keys]\nhyper = \"x\"").unwrap();
-        assert!(
-            store
-                .load("work")
-                .unwrap_err()
-                .to_string()
-                .contains("no key called \"hyper\"")
-        );
+        assert!(store.load("work").unwrap_err().to_string().contains("no key called \"hyper\""));
         fs::remove_dir_all(dir).unwrap();
     }
 }

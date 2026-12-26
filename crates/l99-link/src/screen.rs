@@ -31,9 +31,7 @@ impl Screen {
     pub fn open() -> Result<Self, LinkError> {
         let path =
             find(Path::new("/sys/class/tty")).ok_or(LinkError::NotFound("touchscreen (is the cable in?)"))?;
-        let mut port = serialport::new(path.to_string_lossy(), BAUD)
-            .timeout(REPLY_WAIT)
-            .open_native()?;
+        let mut port = serialport::new(path.to_string_lossy(), BAUD).timeout(REPLY_WAIT).open_native()?;
         // Other L99 tools found the screen more reliable with both lines low.
         port.write_data_terminal_ready(false)?;
         port.write_request_to_send(false)?;
@@ -70,10 +68,8 @@ impl Screen {
             })?;
             let mut rest = vec![0; len];
             self.fill(&mut rest, &what)?;
-            let words = screen::read_reply(address, count, &rest).map_err(|source| LinkError::Reply {
-                what: what.clone(),
-                source,
-            })?;
+            let words = screen::read_reply(address, count, &rest)
+                .map_err(|source| LinkError::Reply { what: what.clone(), source })?;
             if let Some(words) = words {
                 return Ok(words);
             }
@@ -107,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_screen_is_found_by_usb_id_among_other_ports() {
-        let root = std::env::temp_dir().join(format!("aulal99-find-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("aulal99-find-screen-{}", std::process::id()));
         for (tty, vendor, product) in [("ttyACM0", "32ac", "0020"), ("ttyACM2", "eeef", "268a")] {
             let device = root.join("devices").join(tty);
             let interface = device.join("1-1:1.0");

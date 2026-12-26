@@ -113,24 +113,14 @@ impl Light {
     /// An effect in white, at full brightness and medium speed.
     #[must_use]
     pub const fn new(effect: Effect) -> Self {
-        Self {
-            effect,
-            color: white(),
-            rainbow: false,
-            brightness: full(),
-            speed: medium(),
-            direction: 0,
-        }
+        Self { effect, color: white(), rainbow: false, brightness: full(), speed: medium(), direction: 0 }
     }
 }
 
 /// Key locks, sleep timer and response time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "these are four independent switches"
-)]
+#[allow(clippy::struct_excessive_bools, reason = "these are four independent switches")]
 pub struct Config {
     /// When the keyboard sleeps.
     pub sleep: Sleep,
@@ -228,11 +218,7 @@ impl Profile {
             direction: within("direction", light.direction, 0, 3)?,
         })];
         if effect == CUSTOM_EFFECT {
-            let colors: Vec<_> = self
-                .colors
-                .iter()
-                .map(|(key, color)| (key.index(), color.0))
-                .collect();
+            let colors: Vec<_> = self.colors.iter().map(|(key, color)| (key.index(), color.0)).collect();
             changes.push(Change::KeyColors(Box::new(tables::key_colors(&colors)?)));
         }
         Ok(changes)
@@ -259,10 +245,8 @@ impl Profile {
         {
             return Err(ProfileError::DeadWithFn(key));
         }
-        let entries: Result<Vec<_>, _> = keys
-            .iter()
-            .map(|(key, action)| Ok((key.index(), self.encode(action)?)))
-            .collect();
+        let entries: Result<Vec<_>, _> =
+            keys.iter().map(|(key, action)| Ok((key.index(), self.encode(action)?))).collect();
         let entries = entries.map_err(|e: ProfileError| e)?;
         Ok(Change::Keymap(layer, Box::new(tables::keymap(&entries)?)))
     }
@@ -270,28 +254,19 @@ impl Profile {
     fn encode(&self, action: &Action) -> Result<KeyAction, ProfileError> {
         Ok(match action {
             Action::Off => KeyAction::Disabled,
-            Action::Press { modifiers, usage } => KeyAction::Key {
-                modifiers: *modifiers,
-                usage: *usage,
-            },
+            Action::Press { modifiers, usage } => KeyAction::Key { modifiers: *modifiers, usage: *usage },
             Action::Media(usage) => KeyAction::Media { usage: *usage },
             Action::Macro(name) => {
                 let slot = self.macros.keys().position(|known| known == name);
                 let slot = slot.and_then(|slot| u8::try_from(slot).ok());
-                KeyAction::Macro {
-                    slot: slot.ok_or_else(|| ProfileError::NoSuchMacro(name.clone()))?,
-                }
+                KeyAction::Macro { slot: slot.ok_or_else(|| ProfileError::NoSuchMacro(name.clone()))? }
             }
         })
     }
 }
 
 fn within(what: &'static str, value: u8, min: u8, max: u8) -> Result<u8, ProfileError> {
-    if (min..=max).contains(&value) {
-        Ok(value)
-    } else {
-        Err(ProfileError::OutOfRange { what, min, max })
-    }
+    if (min..=max).contains(&value) { Ok(value) } else { Err(ProfileError::OutOfRange { what, min, max }) }
 }
 
 #[cfg(test)]
@@ -334,11 +309,7 @@ mod tests {
     }
 
     fn other_block(change: &Change) -> &[u8] {
-        if let Change::Macros(block) = change {
-            block
-        } else {
-            &[]
-        }
+        if let Change::Macros(block) = change { block } else { &[] }
     }
 
     #[test]
@@ -366,15 +337,9 @@ mod tests {
         assert!(profile.changes(Part::Lighting).unwrap().is_empty());
         for change in profile.changes(Part::Keys).unwrap() {
             let data = table(&change);
-            assert!(
-                data[..data.len().min(574)].iter().all(|b| *b == 0),
-                "{}",
-                change.name()
-            );
+            assert!(data[..data.len().min(574)].iter().all(|b| *b == 0), "{}", change.name());
         }
-        let Change::Settings(settings) = profile.changes(Part::Settings).unwrap()[0] else {
-            unreachable!()
-        };
+        let Change::Settings(settings) = profile.changes(Part::Settings).unwrap()[0] else { unreachable!() };
         assert_eq!((settings.sleep, settings.response), (2, 2));
     }
 
@@ -382,24 +347,15 @@ mod tests {
     fn mistakes_are_reported_before_anything_is_sent() {
         let mut profile = example();
         profile.macros.remove("greet");
-        assert_eq!(
-            profile.changes(Part::Keys),
-            Err(ProfileError::NoSuchMacro("greet".into()))
-        );
+        assert_eq!(profile.changes(Part::Keys), Err(ProfileError::NoSuchMacro("greet".into())));
         profile.settings.response = 6;
-        assert!(matches!(
-            profile.changes(Part::Settings),
-            Err(ProfileError::OutOfRange { .. })
-        ));
+        assert!(matches!(profile.changes(Part::Settings), Err(ProfileError::OutOfRange { .. })));
         profile.keys = BTreeMap::from([(Key::FN, Action::Off)]);
         assert_eq!(profile.changes(Part::Keys), Err(ProfileError::FnRemapped));
         let up: Key = "up".parse().unwrap();
         profile.keys = BTreeMap::from([(up, Action::Off)]);
         profile.fn_keys.clear();
-        assert!(
-            profile.changes(Part::Keys).is_ok(),
-            "up can be remapped on its own"
-        );
+        assert!(profile.changes(Part::Keys).is_ok(), "up can be remapped on its own");
         profile.fn_keys = BTreeMap::from([(up, Action::Off)]);
         assert_eq!(profile.changes(Part::Keys), Err(ProfileError::DeadWithFn(up)));
         assert!(toml::from_str::<Profile>("[keys]\nhyper = \"x\"").is_err());

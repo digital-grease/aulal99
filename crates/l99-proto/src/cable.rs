@@ -10,7 +10,7 @@
 //! A write is similar, with the data going the other way. Most writes finish
 //! with [`END`].
 
-use crate::{BLOCK_LEN, ReplyError, TABLE_LEN, TRAILER};
+use crate::{BLOCK_LEN, LIVE_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every report on this channel, without the report ID.
 pub const REPORT_LEN: usize = 64;
@@ -45,14 +45,8 @@ pub enum Area {
 
 impl Area {
     /// Every area, in the order they are read.
-    pub const ALL: [Self; 6] = [
-        Self::Lighting,
-        Self::Keymap,
-        Self::FnKeymap,
-        Self::Settings,
-        Self::KeyColors,
-        Self::Macros,
-    ];
+    pub const ALL: [Self; 6] =
+        [Self::Lighting, Self::Keymap, Self::FnKeymap, Self::Settings, Self::KeyColors, Self::Macros];
 
     /// The command that reads this area.
     #[must_use]
@@ -118,9 +112,9 @@ const fn tell(report: Report) -> Step {
     Step { report, acked: false }
 }
 
-fn padded(block: &[u8; BLOCK_LEN], trailer_at: usize) -> Report {
+fn padded<const N: usize>(block: &[u8; N], trailer_at: usize) -> Report {
     let mut report = [0; REPORT_LEN];
-    report[..BLOCK_LEN].copy_from_slice(block);
+    report[..N].copy_from_slice(block);
     report[trailer_at..trailer_at + 2].copy_from_slice(&TRAILER);
     report
 }
@@ -139,22 +133,12 @@ pub(crate) fn write_settings(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
     let mut write = command(0x17, 1);
     write[2] = 1;
     let data = padded(block, REPORT_LEN - 2);
-    vec![
-        ask(command(BEGIN, 0)),
-        ask(write),
-        tell(data),
-        ask(command(COMMIT, 0)),
-    ]
+    vec![ask(command(BEGIN, 0)), ask(write), tell(data), ask(command(COMMIT, 0))]
 }
 
-pub(crate) fn write_clock(block: &[u8; BLOCK_LEN]) -> Vec<Step> {
-    let data = padded(block, REPORT_LEN - 2);
-    vec![
-        ask(command(BEGIN, 0)),
-        ask(command(0x28, 1)),
-        tell(data),
-        ask(command(COMMIT, 0)),
-    ]
+pub(crate) fn write_clock(live: &[u8; LIVE_LEN]) -> Vec<Step> {
+    let data = padded(live, REPORT_LEN - 2);
+    vec![ask(command(BEGIN, 0)), ask(command(0x28, 1)), tell(data), ask(command(COMMIT, 0))]
 }
 
 pub(crate) fn write_table(opcode: u8, table: &[u8; TABLE_LEN]) -> Vec<Step> {
@@ -168,21 +152,13 @@ pub(crate) fn write_table(opcode: u8, table: &[u8; TABLE_LEN]) -> Vec<Step> {
 /// Macros are padded like AULA's driver does it: one spare report, and the
 /// trailer at the very end.
 pub(crate) fn write_macros(block: &[u8]) -> Vec<Step> {
-    let count = block.len() / REPORT_LEN
-        + if block.len().is_multiple_of(REPORT_LEN) {
-            1
-        } else {
-            2
-        };
+    let count = block.len() / REPORT_LEN + if block.len().is_multiple_of(REPORT_LEN) { 1 } else { 2 };
     let mut data = block.to_vec();
     data.resize(count * REPORT_LEN, 0);
     let end = data.len();
     data[end - 2..].copy_from_slice(&TRAILER);
     // Macro memory is 48 reports long, so the count always fits.
-    let mut steps = vec![
-        ask(command(0x19, 0)),
-        ask(command(0x15, u8::try_from(count).unwrap_or(u8::MAX))),
-    ];
+    let mut steps = vec![ask(command(0x19, 0)), ask(command(0x15, u8::try_from(count).unwrap_or(u8::MAX)))];
     steps.extend(data.as_chunks::<REPORT_LEN>().0.iter().copied().map(tell));
     steps.extend([ask(command(COMMIT, 0)), ask(command(END, 0))]);
     steps
@@ -208,11 +184,7 @@ pub fn finish_read(area: Area, blocks: &[Report], commit_reply: &Report) -> Resu
     if !is_ack(commit_reply, COMMIT) {
         return Err(ReplyError::Unexpected(commit_reply[..8].to_vec()));
     }
-    let computed = blocks
-        .iter()
-        .flatten()
-        .map(|b| u32::from(*b))
-        .fold(0, u32::wrapping_add);
+    let computed = blocks.iter().flatten().map(|b| u32::from(*b)).fold(0, u32::wrapping_add);
     let received = u32::from_le_bytes([commit_reply[4], commit_reply[5], commit_reply[6], commit_reply[7]]);
     if computed != received {
         return Err(ReplyError::Checksum { computed, received });
@@ -250,33 +222,18 @@ mod tests {
         let blocks = [[1; REPORT_LEN], [2; REPORT_LEN]];
         assert_eq!(
             finish_read(Area::Lighting, &blocks, &commit_ack(5)),
-            Err(ReplyError::Checksum {
-                computed: 192,
-                received: 5
-            })
+            Err(ReplyError::Checksum { computed: 192, received: 5 })
         );
-        assert_eq!(
-            finish_read(Area::Lighting, &blocks[..1], &commit_ack(64)),
-            Err(ReplyError::Length(64))
-        );
+        assert_eq!(finish_read(Area::Lighting, &blocks[..1], &commit_ack(64)), Err(ReplyError::Length(64)));
     }
 
     #[test]
     fn a_lighting_write_matches_the_captured_sequence() {
         let steps = write_lighting(&[1, 0xFF, 0, 0, 0, 0, 0, 0, 0, 5, 3, 0, 0, 0]);
-        let opcodes: Vec<_> = steps
-            .iter()
-            .map(|s| (s.report[0], s.report[1], s.acked))
-            .collect();
+        let opcodes: Vec<_> = steps.iter().map(|s| (s.report[0], s.report[1], s.acked)).collect();
         assert_eq!(
             opcodes,
-            [
-                (4, 0x18, true),
-                (4, 0x13, true),
-                (1, 0xFF, false),
-                (4, 0x02, true),
-                (4, 0xF0, false)
-            ]
+            [(4, 0x18, true), (4, 0x13, true), (1, 0xFF, false), (4, 0x02, true), (4, 0xF0, false)]
         );
         assert_eq!(steps[2].report[14..16], TRAILER);
     }

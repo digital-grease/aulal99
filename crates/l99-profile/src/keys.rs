@@ -41,9 +41,7 @@ impl FromStr for Key {
     fn from_str(text: &str) -> Result<Self, ProfileError> {
         let name = canonical(text);
         let found = KEYS.iter().find(|(known, _)| *known == name);
-        found
-            .map(|(_, index)| Self(*index))
-            .ok_or_else(|| ProfileError::UnknownKey(text.into()))
+        found.map(|(_, index)| Self(*index)).ok_or_else(|| ProfileError::UnknownKey(text.into()))
     }
 }
 
@@ -57,11 +55,7 @@ impl TryFrom<String> for Key {
 
 impl fmt::Display for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            KEYS.iter()
-                .find(|(_, index)| *index == self.0)
-                .map_or("?", |(name, _)| name),
-        )
+        f.write_str(KEYS.iter().find(|(_, index)| *index == self.0).map_or("?", |(name, _)| name))
     }
 }
 
@@ -75,17 +69,11 @@ impl From<Key> for String {
 /// Modifiers are not included; see [`modifier`].
 pub(crate) fn usage(name: &str) -> Option<u8> {
     let name = canonical(name);
-    USAGES
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, usage)| *usage)
+    USAGES.iter().find(|(known, _)| *known == name).map(|(_, usage)| *usage)
 }
 
 pub(crate) fn usage_name(usage: u8) -> Option<&'static str> {
-    USAGES
-        .iter()
-        .find(|(_, known)| *known == usage)
-        .map(|(name, _)| *name)
+    USAGES.iter().find(|(_, known)| *known == usage).map(|(name, _)| *name)
 }
 
 /// Modifier names, with their bit in a keymap entry. The usages follow the
@@ -109,10 +97,7 @@ pub(crate) fn modifier(name: &str) -> Option<u8> {
         "leftalt" => "alt".to_owned(),
         other => other.to_owned(),
     };
-    MODIFIERS
-        .iter()
-        .find(|(known, _)| *known == name)
-        .map(|(_, bit)| *bit)
+    MODIFIERS.iter().find(|(known, _)| *known == name).map(|(_, bit)| *bit)
 }
 
 /// Accepts other common names, and the symbols printed on the keys.
@@ -209,14 +194,8 @@ mod tests {
 
     #[test]
     fn positions_match_the_keys_tested_on_a_real_l99() {
-        for (name, index) in [
-            ("w", 39),
-            ("a", 56),
-            ("s", 57),
-            ("d", 58),
-            ("scrolllock", 113),
-            ("pause", 115),
-        ] {
+        for (name, index) in [("w", 39), ("a", 56), ("s", 57), ("d", 58), ("scrolllock", 113), ("pause", 115)]
+        {
             assert_eq!(name.parse::<Key>().unwrap().index(), index, "{name}");
         }
     }
@@ -229,9 +208,7 @@ mod tests {
         }
         // A full-size US keyboard, plus F13 to F24. The two gaps are keys that
         // only exist on other layouts.
-        let full = (0x04..=0x65)
-            .filter(|u| ![0x32, 0x64].contains(u))
-            .chain(0x68..=0x73);
+        let full = (0x04..=0x65).filter(|u| ![0x32, 0x64].contains(u)).chain(0x68..=0x73);
         let known: BTreeSet<u8> = USAGES.iter().map(|(_, usage)| *usage).collect();
         assert_eq!(known, full.collect());
         assert_eq!(known.len(), USAGES.len());

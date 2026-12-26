@@ -7,7 +7,7 @@
 //! where the checksum is the sum of the first 31 bytes. There are no
 //! transactions. Tables are split over several packets with a rising index.
 
-use crate::{BLOCK_LEN, ReplyError, TABLE_LEN, TRAILER};
+use crate::{BLOCK_LEN, LIVE_LEN, ReplyError, TABLE_LEN, TRAILER};
 
 /// Length of every packet, without the report ID.
 pub const PACKET_LEN: usize = 32;
@@ -72,6 +72,16 @@ pub fn short(command: Command, block: &[u8; BLOCK_LEN]) -> Packet {
     raw(command as u8, 16, 0, &data)
 }
 
+/// The clock with stats. The keyboard expects the same stated length as for the
+/// clock alone, although more data follows.
+#[must_use]
+pub fn live(live: &[u8; LIVE_LEN]) -> Packet {
+    let mut data = [0; LIVE_LEN + 2];
+    data[..LIVE_LEN].copy_from_slice(live);
+    data[LIVE_LEN..].copy_from_slice(&TRAILER);
+    raw(Command::Clock as u8, 16, 0, &data)
+}
+
 /// A 576-byte table, split into packets. The layout is the same as over the
 /// cable.
 #[must_use]
@@ -96,11 +106,7 @@ pub fn macros(block: &[u8]) -> Vec<Packet> {
     (0u8..)
         .zip(padded.chunks(CHUNK_LEN))
         .map(|(index, chunk)| {
-            let length = if usize::from(index) + 1 == count {
-                tail
-            } else {
-                CHUNK_LEN
-            };
+            let length = if usize::from(index) + 1 == count { tail } else { CHUNK_LEN };
             raw(Command::Macros as u8, length, index, chunk)
         })
         .collect()
@@ -126,17 +132,12 @@ pub fn check(reply: &[u8]) -> Result<&Packet, ReplyError> {
     if computed == received {
         Ok(packet)
     } else {
-        Err(ReplyError::Checksum {
-            computed: computed.into(),
-            received: received.into(),
-        })
+        Err(ReplyError::Checksum { computed: computed.into(), received: received.into() })
     }
 }
 
 fn sum(packet: &Packet) -> u8 {
-    packet[..PACKET_LEN - 1]
-        .iter()
-        .fold(0, |sum, b| sum.wrapping_add(*b))
+    packet[..PACKET_LEN - 1].iter().fold(0, |sum, b| sum.wrapping_add(*b))
 }
 
 /// `length` is a separate argument because queries state one without data.
@@ -169,10 +170,7 @@ mod tests {
     fn battery_level_comes_from_byte_three() {
         let mut reply = battery_query();
         reply[3] = 0x63;
-        assert!(matches!(
-            battery_percent(&reply),
-            Err(ReplyError::Checksum { .. })
-        ));
+        assert!(matches!(battery_percent(&reply), Err(ReplyError::Checksum { .. })));
         reply[31] = 0x84;
         assert_eq!(battery_percent(&reply), Ok(99));
         assert_eq!(battery_percent(&reply[..5]), Err(ReplyError::Length(5)));
@@ -197,10 +195,8 @@ mod tests {
         assert_eq!(packets.len(), 21);
         assert_eq!(packets[0][..3], [0x10, 28, 0]);
         assert_eq!(packets[20][..3], [0x10, 16, 20]);
-        let joined: Vec<u8> = packets
-            .iter()
-            .flat_map(|p| p[3..3 + usize::from(p[1])].iter().copied())
-            .collect();
+        let joined: Vec<u8> =
+            packets.iter().flat_map(|p| p[3..3 + usize::from(p[1])].iter().copied()).collect();
         assert_eq!(joined, data);
         assert!(packets.iter().all(|p| check(p).is_ok()));
     }

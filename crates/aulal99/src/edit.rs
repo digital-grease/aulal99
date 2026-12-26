@@ -3,6 +3,8 @@
 
 //! Commands that change the profile and the keyboard together.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, ensure};
 use directories::ProjectDirs;
 use l99_link::Keyboard;
@@ -19,9 +21,7 @@ fn change(part: Part, edit: impl FnOnce(&mut Profile) -> Result<()>) -> Result<(
     let mut profile = store.load(&name)?;
     edit(&mut profile)?;
     send(&profile.changes(part)?)?;
-    store
-        .save(&name, &profile)
-        .context("the keyboard was changed, but the profile was not saved")
+    store.save(&name, &profile).context("the keyboard was changed, but the profile was not saved")
 }
 
 fn send(changes: &[Change]) -> Result<()> {
@@ -33,9 +33,13 @@ fn send(changes: &[Change]) -> Result<()> {
     Ok(())
 }
 
+/// Where profiles and the service's settings live.
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(ProjectDirs::from("", "", "aulal99").context("no home directory")?.config_dir().to_owned())
+}
+
 fn store() -> Result<Store> {
-    let dirs = ProjectDirs::from("", "", "aulal99").context("no home directory")?;
-    Ok(Store::new(dirs.config_dir().to_owned()))
+    config_dir().map(Store::new)
 }
 
 pub fn light(args: &crate::Light) -> Result<()> {
@@ -71,11 +75,7 @@ pub fn colors(keys: Vec<(Key, Color)>, all: Option<Color>, clear: bool) -> Resul
 
 pub fn remap(keys: Vec<(Key, Remap)>, fn_layer: bool, reset: bool) -> Result<()> {
     change(Part::Keys, |profile| {
-        let layer = if fn_layer {
-            &mut profile.fn_keys
-        } else {
-            &mut profile.keys
-        };
+        let layer = if fn_layer { &mut profile.fn_keys } else { &mut profile.keys };
         if reset {
             layer.clear();
         }
@@ -95,10 +95,7 @@ pub fn macros(command: crate::Macro) -> Result<()> {
             crate::Macro::Set { name, steps } => (name, steps.parse()?),
             crate::Macro::Type { name, text } => (name, Macro::typing(&text)?),
             crate::Macro::Remove { name } => {
-                ensure!(
-                    profile.macros.remove(&name).is_some(),
-                    "there is no macro called {name:?}"
-                );
+                ensure!(profile.macros.remove(&name).is_some(), "there is no macro called {name:?}");
                 return Ok(());
             }
         };
@@ -128,9 +125,14 @@ pub fn settings(args: &crate::Settings) -> Result<()> {
 }
 
 pub fn clock() -> Result<()> {
+    send(&[Change::Clock(clock_now()?, None)])
+}
+
+/// This computer's local time.
+pub fn clock_now() -> Result<Clock> {
     let now = jiff::ZonedDateTime::now();
     let small = |value: i8| u8::try_from(value).context("the system clock is unusable");
-    send(&[Change::Clock(Clock {
+    Ok(Clock {
         year: u8::try_from(now.year() - 2000).context("the system clock is unusable")?,
         month: small(now.month())?,
         day: small(now.day())?,
@@ -138,7 +140,7 @@ pub fn clock() -> Result<()> {
         minute: small(now.minute())?,
         second: small(now.second())?,
         weekday: small(now.weekday().to_sunday_zero_offset())?,
-    })])
+    })
 }
 
 pub fn apply() -> Result<()> {
@@ -175,10 +177,7 @@ pub fn profiles(command: crate::Profiles) -> Result<()> {
             say!("Using {name}");
         }
         crate::Profiles::Copy { name } => {
-            ensure!(
-                !store.path(&name)?.exists(),
-                "a profile called {name:?} already exists"
-            );
+            ensure!(!store.path(&name)?.exists(), "a profile called {name:?} already exists");
             store.save(&name, &store.load(&active)?)?;
             say!("Copied {active} to {name}");
         }

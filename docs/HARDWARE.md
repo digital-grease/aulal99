@@ -18,9 +18,14 @@ Tested on one L99 with keyboard firmware 1.06, on 2026-12-25.
 - **Fn+Up and Fn+Down** can be given an action, and the keyboard stores it, but
   pressing them does nothing. A letter and a media key both failed there, and
   both work on other keys. Fn+Left and Fn+Right have not been tried.
-- **Not tested:** sleep timer and key locks (they share the response time
-  packet), and most lighting effects. CPU and GPU stats and music were
-  confirmed by gregbrunk on another L99.
+- **Sleep timer:** at the factory setting of 5 minutes, the screen powered off 5
+  minutes after the last packet over 2.4G. Every packet restarts the timer. With
+  the USB cable in, typing then worked at once while the screen was still dark.
+  Set to 1 minute and running on battery, it also fell asleep and woke without
+  lag. The other values have not been tried.
+- **Not tested:** key locks (they share the response time packet), and most
+  lighting effects. Music was confirmed by gregbrunk on
+  another L99.
 - The same profile sent over the dongle and over the cable leaves the same
   keymaps, colours and lighting on the keyboard.
 
@@ -32,6 +37,22 @@ that a packet arrived, not that it had an effect.
 Taps arrive as ordinary keys, also over 2.4G: numpad digits on the dongle's USB
 interface 0, volume and mute on interface 2. Unless something intercepts them,
 the digits type into the focused window. The L99 has no numpad of its own.
+
+## The Real-time page
+
+- The screen accepts load and weather figures only while this page (19) is
+  open. At other times the keyboard acknowledges an update, but the screen's
+  copy does not change.
+- Opening the page shows placeholders: 27 degrees and 100%.
+- The keyboard appears to pass on only figures that changed since the last
+  update. Load soon replaces its placeholder, but steady weather did not. The
+  service therefore varies the weather by one for a moment every 20 seconds.
+- Screen memory words: `0x0103` temperature, `0x0104` humidity, `0x0106`
+  processor load, `0x0108` graphics load.
+- With updates every 5 seconds over 2.4G, the keyboard was still awake after 7
+  minutes, although its sleep timer was set to 5. The service therefore pauses
+  wireless updates after a minute without input on the computer.
+- The page always says degrees Celsius. The label is part of the page's artwork.
 
 ## Reading settings back (cable only)
 

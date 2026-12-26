@@ -4,8 +4,9 @@ Linux tools for the AULA L99 keyboard and its touchscreen, over the USB cable
 or the 2.4G dongle. Unofficial, and not affiliated with AULA.
 
 It sets lighting, per-key colours, key remaps, macros, the sleep timer and
-response time, all of which also work wirelessly. Custom touchscreen pages,
-picture uploads and a GUI are planned.
+response time, and it runs actions when you tap the screen's numpad. All of that
+also works wirelessly. Custom touchscreen pages, picture uploads and a GUI are
+planned.
 
 ## Set up
 
@@ -55,6 +56,40 @@ aulal99 apply                 # send the active profile again, after editing it
 
 Before the first change, `aulal99 backup before.json` saves the keyboard's raw
 settings over the cable. There is no restore command yet.
+
+## Screen buttons, load and weather
+
+A background service turns taps on the touchscreen's numpad into actions on
+your computer, and keeps the screen's Real-time page up to date. Both also work
+over the dongle. The buttons need KDE Plasma.
+
+```sh
+sudo install -m 644 packaging/70-aulal99.hwdb /etc/udev/hwdb.d/
+sudo systemd-hwdb update
+sudo udevadm trigger --subsystem-match=input
+install -Dm 644 packaging/aulal99.service ~/.config/systemd/user/aulal99.service
+systemctl --user enable --now aulal99
+
+aulal99 button set 7 run:konsole
+aulal99 button set 8 kde:kwin/Overview
+aulal99 button set 9 open:https://example.com
+aulal99 weather "Paris"
+```
+
+- The hwdb file makes the screen's numpad send launch keys instead of digits,
+  for the L99 only. KDE reports those keys to the service, so nothing has to
+  read your typing. While it is installed, the screen's numpad does not type.
+- Weather comes from Open-Meteo, which receives the coordinates of the place
+  you name, rounded to about 11 km. Nothing is sent until you set a place.
+- Graphics load is that of the card with the most memory of its own, so the
+  discrete one if there are two. Only AMD cards are supported so far. A card
+  that is asleep counts as 0 and is not woken.
+- Over 2.4G, updates pause after a minute without input on the computer, so that
+  the keyboard can go to sleep. The desktop reports only that there was no input.
+- Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
+
+To undo the numpad change, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run
+`sudo systemd-hwdb update`, and reconnect the keyboard.
 
 ## Credits
 

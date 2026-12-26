@@ -1,0 +1,24 @@
+# AULA L99: turn taps on the touchscreen's numpad into launch keys, so that they
+# reach aulal99 instead of typing digits. The L99 has no numpad of its own, and
+# other keyboards are not affected.
+#
+# These key codes were picked because KDE Plasma can bind them and does not use
+# them itself. crates/aulal99/src/service/buttons.rs has the matching list.
+evdev:name:2.4G Dongle:*
+evdev:name:SONiX AULA L99:*
+ KEYBOARD_KEY_70054=shop
+ KEYBOARD_KEY_70055=memo
+ KEYBOARD_KEY_70056=news
+ KEYBOARD_KEY_70057=xfer
+ KEYBOARD_KEY_70058=wordprocessor
+ KEYBOARD_KEY_70059=prog1
+ KEYBOARD_KEY_7005a=prog2
+ KEYBOARD_KEY_7005b=prog3
+ KEYBOARD_KEY_7005c=prog4
+ KEYBOARD_KEY_7005d=f14
+ KEYBOARD_KEY_7005e=f15
+ KEYBOARD_KEY_7005f=f16
+ KEYBOARD_KEY_70060=f17
+ KEYBOARD_KEY_70061=f18
+ KEYBOARD_KEY_70062=finance
+ KEYBOARD_KEY_70063=sport

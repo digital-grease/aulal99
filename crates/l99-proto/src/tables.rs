@@ -89,11 +89,7 @@ pub fn keymap(keys: &[(u8, KeyAction)]) -> Result<[u8; TABLE_LEN], TableError> {
 ///
 /// Fails when a light index is out of range.
 pub fn key_colors(lights: &[(u8, [u8; 3])]) -> Result<[u8; TABLE_LEN], TableError> {
-    table(
-        lights
-            .iter()
-            .map(|(index, [r, g, b])| (*index, [*index, *r, *g, *b])),
-    )
+    table(lights.iter().map(|(index, [r, g, b])| (*index, [*index, *r, *g, *b])))
 }
 
 fn table(entries: impl Iterator<Item = (u8, [u8; ENTRY_LEN])>) -> Result<[u8; TABLE_LEN], TableError> {
@@ -149,11 +145,7 @@ pub fn macros(macros: &[Vec<Step>]) -> Result<Vec<u8>, TableError> {
             block.extend_from_slice(&[low, high, 0, 0x50]);
         }
     }
-    if block.len() > MACRO_MAX {
-        Err(TableError::MacrosTooLarge)
-    } else {
-        Ok(block)
-    }
+    if block.len() > MACRO_MAX { Err(TableError::MacrosTooLarge) } else { Ok(block) }
 }
 
 #[cfg(test)]
@@ -164,14 +156,7 @@ mod tests {
     #[test]
     fn a_remapped_key_lands_at_its_index() {
         // Caps Lock (index 55) to Esc, as gavindi captured from AULA's driver.
-        let map = keymap(&[(
-            55,
-            KeyAction::Key {
-                modifiers: 0,
-                usage: 0x29,
-            },
-        )])
-        .unwrap();
+        let map = keymap(&[(55, KeyAction::Key { modifiers: 0, usage: 0x29 })]).unwrap();
         assert_eq!(map[220..224], [0x02, 0x00, 0x29, 0x00]);
         assert_eq!(map.iter().filter(|b| **b != 0).count(), 4);
         assert_eq!(map[574..], TRAILER);
@@ -180,10 +165,7 @@ mod tests {
     #[test]
     fn indexes_that_would_hit_the_trailer_are_refused() {
         assert!(keymap(&[(MAX_INDEX, KeyAction::Disabled)]).is_ok());
-        assert_eq!(
-            keymap(&[(MAX_INDEX + 1, KeyAction::Disabled)]),
-            Err(TableError::Index(143))
-        );
+        assert_eq!(keymap(&[(MAX_INDEX + 1, KeyAction::Disabled)]), Err(TableError::Index(143)));
         assert_eq!(key_colors(&[(0, [1, 2, 3])]), Err(TableError::Index(0)));
     }
 
@@ -194,35 +176,15 @@ mod tests {
 
     #[test]
     fn a_macro_is_indexed_counted_and_paused() {
-        let steps = vec![
-            Step {
-                usage: 4,
-                press: true,
-                delay: 0,
-            },
-            Step {
-                usage: 4,
-                press: false,
-                delay: 300,
-            },
-        ];
+        let steps =
+            vec![Step { usage: 4, press: true, delay: 0 }, Step { usage: 4, press: false, delay: 300 }];
         let block = macros(&[vec![], steps]).unwrap();
         assert_eq!(block[..8], [0xFF, 0xFF, 0xFF, 0xFF, 0x90, 0x01, 0, 0]);
         assert_eq!(block[400..408], [4, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(
-            block[408..],
-            [0, 0, 4, 0xB0, 10, 0, 0, 0x50, 0, 0, 4, 0x30, 0x2C, 0x01, 0, 0x50]
-        );
+        assert_eq!(block[408..], [0, 0, 4, 0xB0, 10, 0, 0, 0x50, 0, 0, 4, 0x30, 0x2C, 0x01, 0, 0x50]);
         assert_eq!(macros(&[]).unwrap(), vec![0; 400]);
         assert_eq!(
-            macros(&[vec![
-                Step {
-                    usage: 4,
-                    press: true,
-                    delay: 10
-                };
-                400
-            ]]),
+            macros(&[vec![Step { usage: 4, press: true, delay: 10 }; 400]]),
             Err(TableError::MacrosTooLarge)
         );
     }

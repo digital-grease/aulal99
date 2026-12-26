@@ -92,20 +92,13 @@ impl FromStr for Effect {
             return Ok(Self::CUSTOM);
         }
         let found = (1..).zip(EFFECTS).find(|(_, name)| *name == text);
-        found
-            .map(|(code, _)| Self(code))
-            .ok_or_else(|| ProfileError::UnknownEffect(text.into()))
+        found.map(|(code, _)| Self(code)).ok_or_else(|| ProfileError::UnknownEffect(text.into()))
     }
 }
 
 impl fmt::Display for Effect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            (1..)
-                .zip(EFFECTS)
-                .find(|(code, _)| *code == self.0)
-                .map_or("custom", |(_, name)| name),
-        )
+        f.write_str((1..).zip(EFFECTS).find(|(code, _)| *code == self.0).map_or("custom", |(_, name)| name))
     }
 }
 

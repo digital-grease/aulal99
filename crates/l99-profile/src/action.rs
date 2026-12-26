@@ -53,17 +53,10 @@ impl FromStr for Action {
             return Ok(Self::Macro(name.into()));
         }
         if let Some(name) = text.strip_prefix("media:") {
-            return MEDIA
-                .iter()
-                .find(|m| m.0 == name)
-                .map(|m| Self::Media(m.1))
-                .ok_or_else(unknown);
+            return MEDIA.iter().find(|m| m.0 == name).map(|m| Self::Media(m.1)).ok_or_else(unknown);
         }
         let (modifiers, usage) = combination(text).ok_or_else(unknown)?;
-        Ok(Self::Press {
-            modifiers,
-            usage: usage.unwrap_or(0),
-        })
+        Ok(Self::Press { modifiers, usage: usage.unwrap_or(0) })
     }
 }
 
@@ -71,10 +64,7 @@ impl FromStr for Action {
 pub(crate) fn combination(text: &str) -> Option<(u8, Option<u8>)> {
     let mut names: Vec<_> = text.split('+').collect();
     let last = names.pop()?;
-    let held = names
-        .into_iter()
-        .map(modifier)
-        .try_fold(0, |bits, bit| Some(bits | bit?))?;
+    let held = names.into_iter().map(modifier).try_fold(0, |bits, bit| Some(bits | bit?))?;
     match (modifier(last), usage(last)) {
         (Some(bit), _) => Some((held | bit, None)),
         (None, Some(usage)) => Some((held, Some(usage))),
@@ -96,17 +86,10 @@ impl fmt::Display for Action {
             Self::Off => f.write_str("off"),
             Self::Macro(name) => write!(f, "macro:{name}"),
             Self::Media(usage) => {
-                write!(
-                    f,
-                    "media:{}",
-                    MEDIA.iter().find(|m| m.1 == *usage).map_or("?", |m| m.0)
-                )
+                write!(f, "media:{}", MEDIA.iter().find(|m| m.1 == *usage).map_or("?", |m| m.0))
             }
             Self::Press { modifiers, usage } => {
-                let held = MODIFIERS
-                    .iter()
-                    .filter(|(_, bit)| modifiers & bit != 0)
-                    .map(|(name, _)| *name);
+                let held = MODIFIERS.iter().filter(|(_, bit)| modifiers & bit != 0).map(|(name, _)| *name);
                 f.write_str(&held.chain(usage_name(*usage)).collect::<Vec<_>>().join("+"))
             }
         }
@@ -126,36 +109,15 @@ mod tests {
 
     #[test]
     fn actions_survive_a_round_trip() {
-        for text in [
-            "off",
-            "x",
-            "ctrl+shift+t",
-            "super",
-            "media:volume-up",
-            "macro:greet",
-            "kp-7",
-            "f13",
-        ] {
+        for text in ["off", "x", "ctrl+shift+t", "super", "media:volume-up", "macro:greet", "kp-7", "f13"] {
             assert_eq!(text.parse::<Action>().unwrap().to_string(), text);
         }
     }
 
     #[test]
     fn a_combination_becomes_modifier_bits_and_a_key() {
-        assert_eq!(
-            "Ctrl+Shift+T".parse(),
-            Ok(Action::Press {
-                modifiers: 3,
-                usage: 0x17
-            })
-        );
-        assert_eq!(
-            "altgr".parse(),
-            Ok(Action::Press {
-                modifiers: 0x40,
-                usage: 0
-            })
-        );
+        assert_eq!("Ctrl+Shift+T".parse(), Ok(Action::Press { modifiers: 3, usage: 0x17 }));
+        assert_eq!("altgr".parse(), Ok(Action::Press { modifiers: 0x40, usage: 0 }));
     }
 
     #[test]

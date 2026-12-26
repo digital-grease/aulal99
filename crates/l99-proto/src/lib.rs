@@ -26,6 +26,9 @@ pub const TRAILER: [u8; 2] = [0xAA, 0x55];
 /// The meaningful part of a one-block change.
 pub const BLOCK_LEN: usize = 14;
 
+/// The meaningful part of a clock change with stats.
+pub const LIVE_LEN: usize = 22;
+
 /// Size of the keymap and per-key colour tables.
 pub const TABLE_LEN: usize = 576;
 

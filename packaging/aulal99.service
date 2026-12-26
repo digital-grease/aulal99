@@ -1,0 +1,12 @@
+[Unit]
+Description=AULA L99 screen buttons and live data
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/aulal99 service
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

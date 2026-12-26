@@ -40,15 +40,10 @@ pub fn body_len(header: [u8; HEADER_LEN]) -> Option<usize> {
 ///
 /// Fails when the frame is damaged.
 pub fn read_reply(address: u16, count: u8, rest: &[u8]) -> Result<Option<Vec<u16>>, ReplyError> {
-    let (body, received) = rest
-        .split_last_chunk::<2>()
-        .ok_or(ReplyError::Length(rest.len()))?;
+    let (body, received) = rest.split_last_chunk::<2>().ok_or(ReplyError::Length(rest.len()))?;
     let (computed, received) = (crc16(body), u16::from_le_bytes(*received));
     if computed != received {
-        return Err(ReplyError::Checksum {
-            computed: computed.into(),
-            received: received.into(),
-        });
+        return Err(ReplyError::Checksum { computed: computed.into(), received: received.into() });
     }
     let Some(words) = body.strip_prefix(&read_body(address, count)) else {
         return Ok(None);
@@ -56,14 +51,7 @@ pub fn read_reply(address: u16, count: u8, rest: &[u8]) -> Result<Option<Vec<u16
     if words.len() != usize::from(count) * 2 {
         return Err(ReplyError::Length(words.len()));
     }
-    Ok(Some(
-        words
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|w| u16::from_be_bytes(*w))
-            .collect(),
-    ))
+    Ok(Some(words.as_chunks::<2>().0.iter().map(|w| u16::from_be_bytes(*w)).collect()))
 }
 
 fn read_body(address: u16, count: u8) -> [u8; 5] {
@@ -83,13 +71,12 @@ fn frame(body: &[u8]) -> Vec<u8> {
 /// CRC-16/MODBUS.
 fn crc16(data: &[u8]) -> u16 {
     data.iter().fold(0xFFFF, |crc, byte| {
-        (0..8).fold(crc ^ u16::from(*byte), |crc, _| {
-            if crc & 1 == 1 {
-                (crc >> 1) ^ 0xA001
-            } else {
-                crc >> 1
-            }
-        })
+        (0..8).fold(
+            crc ^ u16::from(*byte),
+            |crc, _| {
+                if crc & 1 == 1 { (crc >> 1) ^ 0xA001 } else { crc >> 1 }
+            },
+        )
     })
 }
 
@@ -99,9 +86,7 @@ mod tests {
 
     // An exchange published by ElliottSancrant: reading the page on Home.
     const REQUEST: [u8; 10] = [0x5A, 0xA5, 0x07, 0x03, 0x70, 0x00, 0x00, 0x01, 0xBB, 0x00];
-    const REPLY: [u8; 12] = [
-        0x5A, 0xA5, 0x09, 0x03, 0x70, 0x00, 0x00, 0x01, 0x00, 0x01, 0xB3, 0x30,
-    ];
+    const REPLY: [u8; 12] = [0x5A, 0xA5, 0x09, 0x03, 0x70, 0x00, 0x00, 0x01, 0x00, 0x01, 0xB3, 0x30];
 
     #[test]
     fn crc_matches_the_standard_check_value() {
@@ -120,10 +105,7 @@ mod tests {
         assert_eq!(read_reply(BRIGHTNESS, 1, &REPLY[HEADER_LEN..]), Ok(None));
         let mut damaged = REPLY;
         damaged[9] ^= 1;
-        assert!(matches!(
-            read_reply(PAGE, 1, &damaged[HEADER_LEN..]),
-            Err(ReplyError::Checksum { .. })
-        ));
+        assert!(matches!(read_reply(PAGE, 1, &damaged[HEADER_LEN..]), Err(ReplyError::Checksum { .. })));
         assert_eq!(body_len([0, 0, 9]), None);
     }
 }

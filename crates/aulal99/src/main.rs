@@ -13,6 +13,7 @@ macro_rules! say {
 
 mod backup;
 mod edit;
+mod service;
 
 use std::path::PathBuf;
 
@@ -22,6 +23,7 @@ use clap::{Args, Parser, Subcommand};
 use l99_link::{Cable, Dongle, LinkError, Screen};
 use l99_profile::{Action, Color, Effect, Key};
 use l99_proto::screen;
+use service::config::{Button, Config, Task};
 
 /// Control the AULA L99 keyboard over its cable or the 2.4G dongle.
 ///
@@ -77,6 +79,24 @@ enum Command {
     Clock,
     /// Send the whole active profile to the keyboard.
     Apply,
+    /// Set what a tap on the screen's numpad does on this computer.
+    ///
+    /// Needs `aulal99 service` running, and packaging/70-aulal99.hwdb installed.
+    #[command(subcommand)]
+    Button(Buttons),
+    /// Show the weather on the screen's Real-time page.
+    ///
+    /// Uses Open-Meteo, which receives the place's coordinates, rounded to
+    /// about 11 km.
+    Weather {
+        /// A town or city, or "off".
+        place: String,
+        /// Show the temperature in Fahrenheit.
+        #[arg(long)]
+        fahrenheit: bool,
+    },
+    /// Run in the background: screen buttons, clock, load and weather.
+    Service,
     /// Manage profiles.
     #[command(subcommand)]
     Profile(Profiles),
@@ -181,6 +201,28 @@ enum Profiles {
     },
 }
 
+#[derive(Subcommand)]
+enum Buttons {
+    /// List the buttons that do something.
+    List,
+    /// Give a button an action.
+    ///
+    /// run:COMMAND runs a shell command, open:ADDRESS opens a file or website,
+    /// and kde:COMPONENT/ACTION triggers a shortcut, such as kde:kwin/Overview.
+    Set {
+        /// 0 to 9, or period, slash, asterisk, minus, plus or enter.
+        button: Button,
+        /// What it does.
+        action: Task,
+    },
+    /// Take a button's action away.
+    Remove {
+        /// 0 to 9, or period, slash, asterisk, minus, plus or enter.
+        #[arg(allow_hyphen_values = true)]
+        button: Button,
+    },
+}
+
 /// A new action for a key, or its default.
 #[derive(Clone)]
 struct Remap(Option<Action>);
@@ -189,21 +231,13 @@ impl std::str::FromStr for Remap {
     type Err = l99_profile::ProfileError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text == "default" {
-            Ok(Self(None))
-        } else {
-            text.parse().map(|a| Self(Some(a)))
-        }
+        if text == "default" { Ok(Self(None)) } else { text.parse().map(|a| Self(Some(a))) }
     }
 }
 
 /// Parses KEY=VALUE. The key may itself be `=`.
 fn pair<T: std::str::FromStr<Err = l99_profile::ProfileError>>(text: &str) -> Result<(Key, T), String> {
-    let split = text
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '=')
-        .map(|(at, _)| text.split_at(at));
+    let split = text.char_indices().skip(1).find(|(_, c)| *c == '=').map(|(at, _)| text.split_at(at));
     let (key, value) = split.ok_or("expected KEY=VALUE")?;
     let parsed = || Ok((key.parse()?, value[1..].parse()?));
     parsed().map_err(|e: l99_profile::ProfileError| e.to_string())
@@ -211,9 +245,7 @@ fn pair<T: std::str::FromStr<Err = l99_profile::ProfileError>>(text: &str) -> Re
 
 fn main() -> Result<()> {
     run(Cli::parse().command).inspect_err(|e| {
-        if e.chain()
-            .any(|cause| cause.to_string().contains("ermission denied"))
-        {
+        if e.chain().any(|cause| cause.to_string().contains("ermission denied")) {
             eprintln!("Install packaging/70-aulal99.rules to get access to the keyboard.");
         }
     })
@@ -227,30 +259,54 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Light(light) => edit::light(&light),
         Command::Colors { keys, all, clear } => edit::colors(keys, all, clear),
-        Command::Remap {
-            keys,
-            fn_layer,
-            reset,
-        } => edit::remap(keys, fn_layer, reset),
+        Command::Remap { keys, fn_layer, reset } => edit::remap(keys, fn_layer, reset),
         Command::Macro(change) => edit::macros(change),
         Command::Settings(settings) => edit::settings(&settings),
         Command::Clock => edit::clock(),
         Command::Apply => edit::apply(),
         Command::Profile(command) => edit::profiles(command),
+        Command::Button(command) => buttons(command),
+        Command::Weather { place, fahrenheit } => weather(&place, fahrenheit),
+        Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }
 }
 
+fn buttons(command: Buttons) -> Result<()> {
+    match command {
+        Buttons::List => {
+            for (button, task) in Config::load(&Config::path()?)?.buttons {
+                say!("{button}: {task}");
+            }
+            Ok(())
+        }
+        Buttons::Set { button, action } => Config::edit(|config| {
+            config.buttons.insert(button, action);
+            Ok(())
+        }),
+        Buttons::Remove { button } => Config::edit(|config| {
+            anyhow::ensure!(config.buttons.remove(&button).is_some(), "button {button} has no action");
+            Ok(())
+        }),
+    }
+}
+
+fn weather(place: &str, fahrenheit: bool) -> Result<()> {
+    let place = if place == "off" { None } else { Some(service::weather::find(place, fahrenheit)?) };
+    if let Some(found) = &place {
+        say!("Using {} ({:.1}, {:.1})", found.place, found.latitude, found.longitude);
+    }
+    Config::edit(|config| {
+        config.weather = place;
+        Ok(())
+    })
+}
+
 fn status() {
-    report(
-        "Keyboard (cable)",
-        Cable::open().map(|_| "connected in wired mode".into()),
-    );
+    report("Keyboard (cable)", Cable::open().map(|_| "connected in wired mode".into()));
     report(
         "Keyboard (2.4G)",
-        Dongle::open()
-            .and_then(|d| d.battery())
-            .map(|b| format!("connected, battery {b}%")),
+        Dongle::open().and_then(|d| d.battery()).map(|b| format!("connected, battery {b}%")),
     );
     report(
         "Touchscreen",

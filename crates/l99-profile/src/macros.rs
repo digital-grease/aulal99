@@ -87,9 +87,7 @@ impl FromStr for Macro {
                 steps.push(step(single(name).ok_or_else(bad)?, false));
             } else {
                 let (modifiers, key) = combination(word).ok_or_else(bad)?;
-                let held = (0xE0..)
-                    .zip(MODIFIERS)
-                    .filter(|(_, (_, bit))| modifiers & bit != 0);
+                let held = (0xE0..).zip(MODIFIERS).filter(|(_, (_, bit))| modifiers & bit != 0);
                 let keys: Vec<u8> = held.map(|(usage, _)| usage).chain(key).collect();
                 steps.extend(keys.iter().map(|k| step(*k, true)));
                 steps.extend(keys.iter().rev().map(|k| step(*k, false)));
@@ -101,29 +99,17 @@ impl FromStr for Macro {
         if steps.is_empty() {
             return Err(ProfileError::BadMacroWord(text.into()));
         }
-        Ok(Self {
-            text: text.split_whitespace().collect::<Vec<_>>().join(" "),
-            steps,
-        })
+        Ok(Self { text: text.split_whitespace().collect::<Vec<_>>().join(" "), steps })
     }
 }
 
 fn single(name: &str) -> Option<u8> {
-    let position = |bit| {
-        MODIFIERS
-            .iter()
-            .position(|m| m.1 == bit)
-            .and_then(|p| u8::try_from(p).ok())
-    };
+    let position = |bit| MODIFIERS.iter().position(|m| m.1 == bit).and_then(|p| u8::try_from(p).ok());
     usage(name).or_else(|| Some(0xE0 + position(modifier(name)?)?))
 }
 
 const fn step(usage: u8, press: bool) -> Step {
-    Step {
-        usage,
-        press,
-        delay: PAUSE,
-    }
+    Step { usage, press, delay: PAUSE }
 }
 
 /// Whether every press of a key is followed by its release.
@@ -164,12 +150,7 @@ mod tests {
     use super::*;
 
     fn played(text: &str) -> Vec<(u8, bool, u16)> {
-        text.parse::<Macro>()
-            .unwrap()
-            .steps()
-            .iter()
-            .map(|s| (s.usage, s.press, s.delay))
-            .collect()
+        text.parse::<Macro>().unwrap().steps().iter().map(|s| (s.usage, s.press, s.delay)).collect()
     }
 
     #[test]
@@ -177,17 +158,9 @@ mod tests {
         assert_eq!(played("h 50ms"), [(0x0B, true, 10), (0x0B, false, 50)]);
         assert_eq!(
             played("ctrl+c"),
-            [
-                (0xE0, true, 10),
-                (0x06, true, 10),
-                (0x06, false, 10),
-                (0xE0, false, 10)
-            ]
+            [(0xE0, true, 10), (0x06, true, 10), (0x06, false, 10), (0xE0, false, 10)]
         );
-        assert_eq!(
-            played("+rightalt -rightalt"),
-            [(0xE6, true, 10), (0xE6, false, 10)]
-        );
+        assert_eq!(played("+rightalt -rightalt"), [(0xE6, true, 10), (0xE6, false, 10)]);
     }
 
     #[test]
