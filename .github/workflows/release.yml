@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# To release: set the version in Cargo.toml, commit, then
+#   git tag v0.1.0 && git push origin main v0.1.0
+# This tests and builds both programs and attaches them to a new GitHub release.
+# Started by hand under Actions, it does the same but releases nothing. The
+# archive is then with the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Programs do not start with an older glibc than the one they were built
+    # with. This one, 2.35, is old on purpose.
+    container: ubuntu:22.04
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install a compiler and curl
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends ca-certificates curl gcc libc6-dev
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Compare the tag with the version in Cargo.toml
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
+      - name: Install the Rust version from rust-toolchain.toml
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build and pack
+        run: packaging/archive.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: aulal99
+          path: target/archive/
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: aulal99
+
+      - name: Create the release
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes aulal99-*
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

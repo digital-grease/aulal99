@@ -11,12 +11,30 @@ command line tool that can do the same.
 
 ## Set up
 
+**From a release:** download the archive from
+[Releases](https://github.com/digital-grease/aulal99/releases), unpack it, and run
+this in its folder. It is for x86-64 and needs glibc 2.35 or newer, so Ubuntu 22.04,
+Debian 12 or anything more recent. `~/.local/bin` has to be in your `PATH`.
+
+```sh
+install -Dm 755 -t ~/.local/bin aulal99 aulal99-app
+```
+
+**From source:** with Rust from [rustup](https://rustup.rs) and a C compiler, run this
+in the repository.
+
+```sh
+cargo install --locked --path crates/aulal99
+cargo install --locked --path crates/aulal99-app
+```
+
+**Then, for both:** let your user reach the keyboard. This and all other commands below
+are for the same folder.
+
 ```sh
 sudo install -m 644 packaging/70-aulal99.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=tty
-cargo install --path crates/aulal99
-cargo install --path crates/aulal99-app
 ```
 
 ## The app
