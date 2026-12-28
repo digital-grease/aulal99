@@ -48,6 +48,19 @@ Taps arrive as ordinary keys, also over 2.4G: numpad digits on the dongle's USB
 interface 0, volume and mute on interface 2. Unless something intercepts them,
 the digits type into the focused window. The L99 has no numpad of its own.
 
+- Keyboard firmware 1.06 looks a tap up in a table of 26 fixed usages at `0x19D7C`: the
+  17 numpad keys, and volume, mute, previous, next and play, some of them twice. It does
+  not go through the keymap, so taps cannot be remapped. No key is left over as a signal
+  that one of our pages is open.
+- Num Lock alone cannot be that signal on every desktop. KDE tells numpad keys with and
+  without it apart, while niri 26.04 compares the key without Num Lock in both cases. So
+  `aulal99-taps` takes the keys from the kernel, before a desktop sees them. It gives
+  them the codes `KEY_MACRO1` and up while they are taken, asks for those only
+  (`EVIOCSMASK`), and gives the usual codes back afterwards.
+- Tested on 2026-12-27 in a virtual machine, with a copy of the dongle's descriptor and
+  the real niri: of 60 letters typed, none reached the helper, and no tap reached the
+  window.
+
 ## The Real-time page
 
 - The screen accepts load and weather figures only while this page (19) is
@@ -151,6 +164,10 @@ checksum for every block. gregbrunk found on another L99 that:
   for the keys instead.
 - In that state the screen started by itself after an install, without the keyboard's
   signal. What makes it do so is unknown.
+- Leaving update mode with the keys took 8.5 seconds each time on 2026-12-27. Meanwhile
+  the screen does not answer on USB, and Linux logs 10 errors for it. Pressing the keys
+  again before that sends it back into update mode. By the look of the log, that happened
+  twice after 7 seconds.
 - AULA's own screen reset program works as a way back from a Windows 11 virtual
   machine (QEMU, screen passed through as a USB device). Checked on 2026-12-26 up
   to the Start button, which turned active within 10 seconds. It was not pressed.
@@ -204,10 +221,12 @@ is also the place in the screen's memory.
 - The keyboard passes on 17 numpad codes (`0x30` to `0x40`) plus volume, previous,
   next and play. Anything else is ignored, so a button cannot have a key of its
   own.
-- **Num Lock tells our buttons from the Numpad.** With it off, KDE reports the
-  Numpad's keys as Num+End and so on, and they can be global shortcuts. Tested on
-  2026-12-26 on AULA's Numpad: without Num Lock nothing was typed and each tap was
-  reported, with it the digits were typed.
+- **Two keys tell our buttons from the Numpad.** The screen presses Num Lock when our
+  pages open, and plus when they close. `aulal99-taps` keeps both from the desktop. Our
+  buttons never send plus. The Numpad's own Num Lock key is silenced: its code is `0xFFFF`
+  now, which the keyboard ignores.
+- One key for both ways was not enough. On 2026-12-27 a press got lost while the keyboard
+  went from 2.4G to wired mode, and after that everything was the wrong way round.
 - The tiles on the Home page are a single picture. The screen can also draw that
   one on pages of our own, says ElliottSancrant, so it has to move.
 

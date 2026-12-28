@@ -223,16 +223,21 @@ impl Area {
 #[allow(missing_docs, reason = "the names say it")]
 pub enum Key {
     NumLock = 0x30,
-    Seven = 0x34,
+    Slash,
+    Asterisk,
+    Minus,
+    Seven,
     Eight,
     Nine,
-    Four = 0x38,
+    Plus,
+    Four,
     Five,
     Six,
     One,
     Two,
     Three,
-    Zero = 0x3F,
+    Enter,
+    Zero,
     Period,
 }
 
@@ -255,6 +260,9 @@ pub struct Touch {
 }
 
 const NOTHING: u16 = 0xFFFF;
+/// The kind of area that sends a key, and where its record has the key.
+const WITH_KEY: u16 = 0xC001;
+const KEY_AT: usize = 11;
 
 impl Touch {
     /// One of two kinds of record. Only the first can send a key.
@@ -270,7 +278,7 @@ impl Touch {
         let mut words = vec![half(area.x)?, half(area.y)?, half(area.right())?, half(area.bottom())?];
         let kind: u16 = if let Some(key) = self.key {
             words.extend([key as u16, up, down, page]);
-            0xC001
+            WITH_KEY
         } else {
             words.extend([up, down, page]);
             // Room for up to 8 values to set.
@@ -442,7 +450,7 @@ impl<'a> View<'a> {
         while !touches.is_empty() {
             let record = touches.get(..3 + usize::from(touches.get(2)? & 0x7F))?;
             let part = View(record);
-            if matches!(part.short(0)?, 0xC001 | 0x8001)
+            if matches!(part.short(0)?, WITH_KEY | 0x8001)
                 && let Some(art) = icon(part.short(13)?)
             {
                 screen.draw(&art, (part.short(3)?.into(), part.short(5)?.into()));
@@ -631,6 +639,30 @@ impl<'a> Resource<'a> {
         let mut list = records(touches)?;
         list.extend(self.view().lists(page).ok_or(ResourceError::Record)?.1);
         self.put_list(page_entry(page) + 6, &list)
+    }
+
+    /// Makes the areas of one of AULA's pages that send this key do nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there is no such area.
+    pub fn silence(&mut self, page: usize, key: Key) -> Result<(), ResourceError> {
+        let start = self.view().long(page_entry(page) + 6).ok_or(ResourceError::NotFactory)?;
+        let mut touches = self.view().lists(page).ok_or(ResourceError::NotFactory)?.1;
+        let (mut at, mut places) = (start, Vec::new());
+        while !touches.is_empty() {
+            let part = View(touches);
+            let len = 3 + usize::from(touches.get(2).ok_or(ResourceError::NotFactory)? & 0x7F);
+            if (part.short(0), part.short(KEY_AT)) == (Some(WITH_KEY), Some(key as u16)) {
+                places.push(at + KEY_AT);
+            }
+            touches = touches.get(len..).ok_or(ResourceError::NotFactory)?;
+            at += len;
+        }
+        if places.is_empty() {
+            return Err(ResourceError::Record);
+        }
+        places.into_iter().try_for_each(|place| self.put(place, &NOTHING.to_le_bytes()))
     }
 
     fn put_list(&mut self, entry: usize, list: &[u8]) -> Result<(), ResourceError> {
@@ -871,6 +903,27 @@ mod tests {
         assert_eq!((touched[19..49].iter().all(|byte| *byte == 255), touched.len()), (true, 49 + 19));
         assert_eq!(touched[49 + 17..], [29, 0]);
         assert_eq!(view.icon(Language::Chinese, TILES), Some(Art::new(1, 1)));
+    }
+
+    #[test]
+    fn a_key_of_aulas_can_be_silenced() {
+        let area = Area { x: 1, y: 2, width: 30, height: 40 };
+        let touch = |key| Touch { area, key: Some(key), normal: None, pressed: None, page: None };
+        let mut factory = factory();
+        let list = records(&[touch(Key::NumLock), Touch { key: None, ..touch(Key::One) }, touch(Key::One)]);
+        let (at, list) = (LISTS + 300, list.unwrap());
+        factory[at..at + list.len()].copy_from_slice(&list);
+        let entry = page_entry(NUMPAD) + 6;
+        factory[entry..entry + 4].copy_from_slice(&u32::try_from(at).unwrap().to_le_bytes());
+        factory[entry + 4] = u8::try_from(list.len()).unwrap();
+        let mut resource = Resource::new(&factory).unwrap();
+        resource.silence(NUMPAD, Key::NumLock).unwrap();
+        assert_eq!(resource.silence(NUMPAD, Key::Seven), Err(ResourceError::Record));
+        let changed = resource.finish().unwrap();
+        let differs: Vec<_> = (0..factory.len()).filter(|i| factory[*i] != changed[*i]).collect();
+        // The first area no longer sends a key. The last one still does.
+        assert_eq!(differs, [at + KEY_AT, at + KEY_AT + 1]);
+        assert_eq!(changed[at + KEY_AT..at + KEY_AT + 2], [0xFF, 0xFF]);
     }
 
     #[test]

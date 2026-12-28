@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::service::config::Task;
 
-/// What the buttons send, in their order over all pages. With Num Lock off these are not
-/// digits, so the Numpad can go on typing those.
+/// What the buttons send, in their order over all pages. The service knows from
+/// [`Signals`] that they are not the Numpad's.
 pub const KEYS: [Key; 11] = [
     Key::One,
     Key::Two,
@@ -45,8 +45,64 @@ pub struct Layout {
     /// How close to the edge a swipe has to start, in pixels.
     #[serde(default = "edge")]
     pub edge: usize,
+    #[serde(default, skip_serializing_if = "Signals::are_usual")]
+    pub signals: Signals,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
+}
+
+/// The keys that the screen presses when one of our pages opens, and when it goes back to
+/// AULA's. They differ, so that one lost press does not turn everything around.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Signals {
+    /// This key does nothing any more on the screen's Numpad.
+    pub open: Signal,
+    pub close: Signal,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self { open: Signal::NumLock, close: Signal::Plus }
+    }
+}
+
+impl Signals {
+    #[allow(clippy::trivially_copy_pass_by_ref, reason = "serde calls it like this")]
+    fn are_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The keys of the Numpad that no button uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Signal {
+    NumLock,
+    Slash,
+    Asterisk,
+    Minus,
+    Plus,
+    Enter,
+}
+
+impl Signal {
+    /// What the screen sends.
+    pub const fn key(self) -> Key {
+        match self {
+            Self::NumLock => Key::NumLock,
+            Self::Slash => Key::Slash,
+            Self::Asterisk => Key::Asterisk,
+            Self::Minus => Key::Minus,
+            Self::Plus => Key::Plus,
+            Self::Enter => Key::Enter,
+        }
+    }
+
+    /// What the keyboard makes of it, as a USB HID usage.
+    pub const fn usage(self) -> u8 {
+        0x53 + self as u8
+    }
 }
 
 /// One of AULA's pages.
@@ -160,6 +216,7 @@ impl std::str::FromStr for Layout {
         let twice = (1..layout.left.len()).any(|i| layout.left[..i].contains(&layout.left[i]));
         ensure!(!twice, "a page can only be in the row once");
         ensure!((10..=60).contains(&layout.edge), "edge has to be from 10 to 60, not {}", layout.edge);
+        ensure!(layout.signals.open != layout.signals.close, "the two signals have to be different keys");
         Ok(layout)
     }
 }
@@ -202,6 +259,9 @@ mod tests {
         assert!(error(&format!("left = ['settings']\n{page}{button}")).contains("real-time"));
         assert!(error(&format!("{page}{button}action = 'konsole'")).contains("unknown action"));
         assert!(error(&format!("{page}{button}color = 'red'")).contains("red"));
+        let signals = "[signals]\nopen = 'plus'\n";
+        assert!(error(&format!("{signals}{page}{button}")).contains("different"));
+        assert!(error(&format!("{}{page}{button}", signals.replace("plus", "one"))).contains("num-lock"));
     }
 
     #[test]
@@ -211,6 +271,7 @@ mod tests {
         layout.pages[0].buttons[0].icon = None;
         layout.pages[0].buttons[1].action = None;
         layout.pages[0].buttons[2].label = "a \"b\" # c".into();
+        layout.signals.close = Signal::Slash;
         layout.save(&path).unwrap();
         let loaded = Layout::load(&path).unwrap();
         layout.pages[1].buttons.clear();

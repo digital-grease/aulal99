@@ -6,10 +6,10 @@
 mod buttons;
 pub mod config;
 mod live;
-mod numlock;
 mod presence;
 mod sound;
 mod start;
+mod taps;
 mod tray;
 pub mod weather;
 
@@ -24,12 +24,14 @@ use anyhow::{Result, bail, ensure};
 use l99_link::{Cable, Keyboard, LinkError, Screen, screen_connection};
 use l99_proto::change::{Change, Stats};
 use l99_proto::music::{BANDS, Frame, Lights};
+use l99_proto::resource::FREE_PAGES;
 
 use crate::edit;
 use crate::layout::Layout;
-use buttons::Tap;
 use config::{Config, Music};
 use sound::{Bars, Sound};
+pub use taps::is_installed as helper_is_installed;
+use taps::{Tap, Taps};
 
 const TICK: Duration = Duration::from_millis(250);
 /// How often to look whether the screen is still there.
@@ -65,6 +67,7 @@ struct Shared {
     config: Mutex<Config>,
     /// Our own page for the screen, if there is one.
     layout: Mutex<Option<Layout>>,
+    taps: Taps,
     weather: Mutex<weather::Now>,
     /// The keyboard's battery level, and when it was read.
     battery: Mutex<Option<(u8, Instant)>>,
@@ -87,6 +90,18 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// Taps mean something else when the settings or the pages change.
+    fn update_taps(&self) {
+        let signals = lock(&self.layout).as_ref().map(|layout| layout.signals);
+        let (times, numpad) = {
+            let config = lock(&self.config);
+            (config.taps.clone(), config.buttons.keys().copied().collect())
+        };
+        self.taps.update(times, signals, numpad);
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     // The data is replaced as a whole, so it is usable even after a panic.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -98,20 +113,18 @@ pub fn run() -> Result<()> {
     let shared = Arc::new(Shared::default());
     *lock(&shared.config) = Config::load(&path)?;
     *lock(&shared.layout) = Layout::load(&page)?;
+    shared.update_taps();
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
 
-    // Actions run on their own thread, so that a slow one cannot delay the next
-    // tap, and because they use the desktop connection's runtime themselves.
+    // Actions run on their own thread, so that a slow one cannot delay the next tap.
     let (send, taps) = mpsc::channel();
-    let [for_page, for_actions, for_weather, for_presence, for_music, for_tray] =
+    let [for_taps, for_actions, for_weather, for_presence, for_music, for_tray] =
         std::array::from_fn(|_| Arc::clone(&shared));
-    let send_too = send.clone();
     let helpers = [
-        thread::spawn(move || listen_for_taps(&Tap::numpad(), &send)),
-        thread::spawn(move || listen_for_page(&for_page, &send_too)),
+        thread::spawn(move || for_taps.taps.listen(&send)),
         thread::spawn(move || perform_taps(&for_actions, &taps)),
         thread::spawn(move || watch_weather(&for_weather)),
         thread::spawn(move || watch_presence(&for_presence.away)),
@@ -129,7 +142,10 @@ pub fn run() -> Result<()> {
         if now != seen {
             seen = now;
             match Config::load(&path).and_then(|config| Ok((config, Layout::load(&page)?))) {
-                Ok((config, layout)) => (*lock(&shared.config), *lock(&shared.layout)) = (config, layout),
+                Ok((config, layout)) => {
+                    (*lock(&shared.config), *lock(&shared.layout)) = (config, layout);
+                    shared.update_taps();
+                }
                 Err(e) => eprintln!("Keeping the old settings: {e:#}"),
             }
         }
@@ -139,15 +155,15 @@ pub fn run() -> Result<()> {
         screen.update(&shared, live.silent);
         sleep(TICK);
     }
-    zbus::block_on(buttons::release())
+    Ok(())
 }
 
-/// Helps a screen that stays dark after sleep. Also turns Num Lock on when the
-/// screen turns off, because only our own pages need it off.
+/// Helps a screen that stays dark after sleep. Also notices when the screen leaves our
+/// own pages because it turned off.
 #[derive(Default)]
 struct ScreenWatch {
     starts: start::Starts,
-    watch: numlock::Watch,
+    watch: start::Watch,
     due: Option<Instant>,
     /// Since when nobody uses the computer, and when the keyboard sleeps.
     unused: Option<(Instant, Option<Duration>)>,
@@ -169,20 +185,32 @@ impl ScreenWatch {
         } else {
             None
         };
-        let now = numlock::Moment {
+        let now = start::Moment {
             cable,
             silent,
             unused: self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY),
             sleeps_after: self.unused.and_then(|(_, after)| after),
         };
-        // The Home page needs Num Lock on, however the screen got there.
-        if self.watch.turned_off(now) || opened_home {
-            match numlock::turn_on() {
-                Ok(true) => say!("The keyboard's screen started anew, so Num Lock is on again"),
-                Ok(false) => {}
-                Err(e) => eprintln!("Cannot keep Num Lock in step with the screen: {e:#}"),
+        if (self.watch.turned_off(now) || opened_home) && shared.taps.at_home() {
+            say!("The keyboard's screen started anew, so its Numpad types digits again");
+        }
+        if let Some(asked) = shared.taps.is_unsure(Instant::now()) {
+            ask_for_page(shared, asked);
+        }
+    }
+}
+
+/// Finds out whether one of our pages is open. Only possible over the cable.
+fn ask_for_page(shared: &Shared, asked: usize) {
+    match Screen::open().and_then(|mut screen| screen.page()) {
+        Ok(Some(page)) => {
+            let ours = FREE_PAGES.contains(&page.into());
+            if shared.taps.learn(asked, ours) {
+                say!("The screen shows {}", if ours { "one of our pages" } else { "one of AULA's pages" });
             }
         }
+        Ok(None) | Err(LinkError::NotFound(_)) => {}
+        Err(e) => eprintln!("Cannot tell which page the screen shows: {e}"),
     }
 }
 
@@ -199,25 +227,6 @@ fn open_home_if_dark() -> bool {
             eprintln!("Cannot tell whether the keyboard's screen has started: {e}");
             false
         }
-    }
-}
-
-/// Leaves the page's keys alone until there is a page.
-fn listen_for_page(shared: &Shared, taps: &mpsc::Sender<Tap>) {
-    while lock(&shared.layout).is_none() {
-        sleep(RETRY);
-    }
-    listen_for_taps(&Tap::page(), taps);
-}
-
-fn listen_for_taps(which: &[Tap], taps: &mpsc::Sender<Tap>) {
-    loop {
-        // Sending fails only while the whole service is stopping.
-        let result = zbus::block_on(buttons::listen(which, |tap| _ = taps.send(tap)));
-        if let Err(e) = result {
-            eprintln!("Screen buttons are not available: {e:#}");
-        }
-        sleep(RETRY);
     }
 }
 
@@ -273,7 +282,7 @@ fn watch_weather(shared: &Shared) {
 fn watch_presence(away: &Arc<AtomicBool>) {
     let mut reported = false;
     loop {
-        let result = presence::watch(AWAY, Arc::clone(away));
+        let result = presence::watch(AWAY, away);
         // Without this information, keep the screen up to date.
         away.store(false, Ordering::Relaxed);
         if let Err(e) = result

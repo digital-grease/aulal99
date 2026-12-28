@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: 2026 digitalgrease
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Finds what a button can start or show: programs, icons and KDE's shortcuts.
+//! Finds what a button can start or show: programs, icons and the desktop's own actions.
 
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use aulal99::design::icon_folders;
+use aulal99::service::config::Task;
 use zbus::OwnedObjectPath;
 
 /// Everything there is to choose from.
@@ -17,6 +19,8 @@ use zbus::OwnedObjectPath;
 pub struct Catalog {
     pub programs: Vec<Program>,
     pub icons: Vec<String>,
+    /// The name of the desktop, if it is one whose actions are known.
+    pub desktop: Option<&'static str>,
     pub shortcuts: Vec<Shortcut>,
 }
 
@@ -29,13 +33,12 @@ pub struct Program {
     pub icon: Option<String>,
 }
 
-/// One of KDE's global shortcuts. It works without a key of its own.
+/// Something that the desktop itself does. It works without a key of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shortcut {
-    pub component: String,
-    pub action: String,
-    /// What KDE calls it.
+    /// What the desktop calls it.
     pub name: String,
+    pub action: Task,
 }
 
 impl Catalog {
@@ -46,11 +49,14 @@ impl Catalog {
             icon_names(&folder, 5, &mut icons);
         }
         let programs = programs(&program_folders(), &icons);
-        let shortcuts = zbus::block_on(shortcuts()).unwrap_or_default();
+        let kde = zbus::block_on(kde_shortcuts()).map(|shortcuts| ("KDE", shortcuts));
+        let desktop = kde.or_else(|_| niri_actions().map(|actions| ("niri", actions)));
+        let (desktop, shortcuts) =
+            desktop.map_or_else(|_| (None, Vec::new()), |(name, all)| (Some(name), all));
         // White ones first, because they suit the buttons best.
         let mut icons: Vec<_> = icons.into_iter().collect();
         icons.sort_by_key(|name| !name.ends_with("-symbolic"));
-        Self { programs, icons, shortcuts }
+        Self { programs, icons, desktop, shortcuts }
     }
 
     pub fn program(&self, id: &str) -> Option<&Program> {
@@ -131,7 +137,8 @@ fn program(text: &str) -> Option<(String, Option<String>)> {
         .then(|| Some((value("Name")?.to_owned(), value("Icon").map(str::to_owned))))?
 }
 
-async fn shortcuts() -> Result<Vec<Shortcut>> {
+/// KDE's global shortcuts.
+async fn kde_shortcuts() -> Result<Vec<Shortcut>> {
     const KDE: &str = "org.kde.kglobalaccel";
     type Info = (String, String, String, String, String, String, Vec<i32>, Vec<i32>);
     let bus = zbus::Connection::session().await?;
@@ -145,12 +152,48 @@ async fn shortcuts() -> Result<Vec<Shortcut>> {
         for (action, name, component, group, ..) in reply.body().deserialize::<Vec<Info>>()? {
             // Our own ones are the buttons themselves.
             if component != "aulal99" {
-                found.push(Shortcut { component, action, name: format!("{group}: {name}") });
+                found.push(Shortcut {
+                    name: format!("{group}: {name}"),
+                    action: Task::Kde { component, action },
+                });
             }
         }
     }
     found.sort_by_key(|shortcut| shortcut.name.to_lowercase());
     Ok(found)
+}
+
+/// What starts the command for one of niri's actions.
+pub const NIRI: &str = "niri msg action ";
+
+/// niri's actions, as far as they need nothing more than their name.
+fn niri_actions() -> Result<Vec<Shortcut>> {
+    ensure!(env::var_os("NIRI_SOCKET").is_some(), "this is not niri");
+    let help = |action: Option<&str>| -> Result<String> {
+        let output = Command::new("niri").args(["msg", "action"]).args(action).arg("--help").output()?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let actions = niri_list(&help(None)?);
+    let simple = |action: &str| help(Some(action)).is_ok_and(|help| !needs_more(&help));
+    Ok(actions
+        .into_iter()
+        .filter(|(action, _)| simple(action))
+        .map(|(action, name)| Shortcut { name, action: Task::Run(format!("{NIRI}{action}")) })
+        .collect())
+}
+
+/// The names of the actions in niri's help, each with the line that explains it.
+fn niri_list(help: &str) -> Vec<(String, String)> {
+    let lines: Vec<_> = help.lines().skip_while(|line| *line != "Actions:").collect();
+    let name =
+        |line: &str| line.strip_prefix("  ").filter(|name| !name.starts_with([' ', '-'])).map(str::to_owned);
+    let pairs = lines.windows(2).filter_map(|pair| Some((name(pair[0])?, pair[1].trim().to_owned())));
+    pairs.filter(|(name, text)| name != "help" && !text.is_empty()).collect()
+}
+
+/// Whether this help says that something has to follow the name of the action.
+fn needs_more(help: &str) -> bool {
+    help.lines().find(|line| line.starts_with("Usage: ")).is_none_or(|usage| usage.contains('<'))
 }
 
 #[cfg(test)]
@@ -191,5 +234,23 @@ mod tests {
         assert!(matches("KWin: Show Desktop", "desk kwin"));
         assert!(matches("anything", ""));
         assert!(!matches("KWin: Show Desktop", "kwin firefox"));
+    }
+
+    #[test]
+    fn niris_help_is_understood() {
+        let help = "Perform an action\n\nUsage: niri msg action <ACTION>\n\nActions:\n  \
+                    toggle-overview\n          Toggle (open/close) the Overview\n  \
+                    focus-workspace\n          Focus a workspace\n  help\n          Print this\n\n\
+                    Options:\n  -h, --help\n          Print help\n";
+        let list = niri_list(help);
+        let expected = [
+            ("toggle-overview", "Toggle (open/close) the Overview"),
+            ("focus-workspace", "Focus a workspace"),
+        ];
+        assert_eq!(list, expected.map(|(name, text)| (name.to_owned(), text.to_owned())));
+        let usage = |rest: &str| needs_more(&format!("Text\n\nUsage: niri msg action x{rest}\n"));
+        assert_eq!(["", " [OPTIONS]", " [OUTPUT]"].map(usage), [false; 3]);
+        assert_eq!([" <INDEX>", " [OPTIONS] <NAME>", " --id <ID>"].map(usage), [true; 3]);
+        assert!(needs_more("error"));
     }
 }

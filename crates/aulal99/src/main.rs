@@ -80,7 +80,7 @@ enum Command {
     Apply,
     /// Set what a tap on the screen's numpad does on this computer.
     ///
-    /// Needs `aulal99 service` running, and packaging/70-aulal99.hwdb installed.
+    /// Needs `aulal99 service` running, and the helper aulal99-taps installed.
     #[command(subcommand)]
     Button(Buttons),
     /// Show the weather on the screen's Real-time page.
@@ -300,7 +300,8 @@ enum Buttons {
     /// Give a button an action.
     ///
     /// run:COMMAND runs a shell command, open:ADDRESS opens a file or website,
-    /// and kde:COMPONENT/ACTION triggers a shortcut, such as kde:kwin/Overview.
+    /// and kde:COMPONENT/ACTION triggers a shortcut on KDE Plasma, such as
+    /// kde:kwin/Overview.
     Set {
         /// 0 to 9, or period, slash, asterisk, minus, plus or enter.
         button: Button,
@@ -484,6 +485,8 @@ fn status() {
             .and_then(|mut s| s.read(screen::PAGE, 2))
             .map(|w| format!("answers reads: page {}, brightness {}", w[0], w[1])),
     );
+    let helper = service::helper_is_installed();
+    say!("Screen buttons: {}", if helper { "ready" } else { "aulal99-taps is not installed" });
 }
 
 fn report(what: &str, result: Result<String, LinkError>) {

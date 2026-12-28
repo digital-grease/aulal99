@@ -3,12 +3,13 @@
 
 //! What the background service does. Changes take effect at once.
 
+use std::ops::RangeInclusive;
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, ensure};
-use aulal99::service::config::{ColorSet, Config, Lights, Music, Weather};
-use aulal99::service::weather;
-use iced::widget::{button, column, container, pick_list, row, scrollable, text};
+use aulal99::service::config::{ColorSet, Config, Lights, Music, Times, Weather};
+use aulal99::service::{helper_is_installed, weather};
+use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text};
 use iced::{Center, Element, Fill, Task};
 use l99_proto::music::COLORS;
 
@@ -19,8 +20,32 @@ pub struct Service {
     pub config: Config,
     place: String,
     searching: bool,
-    /// Whether it runs. Nothing until that is known.
-    pub active: Option<bool>,
+    /// Nothing until that is known.
+    pub state: Option<State>,
+}
+
+/// What the screen's buttons need.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    pub active: bool,
+    pub helper: bool,
+}
+
+impl State {
+    pub fn check() -> Self {
+        Self { active: is_active(), helper: helper_is_installed() }
+    }
+
+    /// Why the buttons do nothing.
+    pub const fn problem(self) -> Option<&'static str> {
+        if !self.active {
+            Some("The background service is not running, so the screen's buttons do nothing.")
+        } else if !self.helper {
+            Some("The screen's buttons need aulal99-taps, which is not installed. See Set up in the README.")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +59,10 @@ pub enum Message {
     Fahrenheit(bool),
     Music(Option<Lights>),
     Colors(ColorSet),
+    /// Only shown until [`Message::Save`], because a slider sends many of them.
+    Times(Times),
+    Save,
+    Usual,
     Start,
 }
 
@@ -44,12 +73,11 @@ impl Service {
 
     pub fn with(config: Config) -> Self {
         let place = config.weather.as_ref().map(|weather| weather.place.clone()).unwrap_or_default();
-        Self { config, place, searching: false, active: None }
+        Self { config, place, searching: false, state: None }
     }
 }
 
-/// Whether the service runs.
-pub fn is_active() -> bool {
+fn is_active() -> bool {
     let check = Command::new("systemctl").args(["--user", "--quiet", "is-active", "aulal99"]).status();
     check.is_ok_and(|status| status.success())
 }
@@ -67,6 +95,7 @@ impl App {
     pub fn update_service(&mut self, message: Message) -> Task<Main> {
         let service = &mut self.service;
         let old = service.config.clone();
+        let save = matches!(message, Message::Save);
         let config = &mut service.config;
         match message {
             Message::Tray(on) => config.tray = on,
@@ -98,15 +127,21 @@ impl App {
                 config.music = lights.map(|lights| Music { lights, colors });
             }
             Message::Colors(colors) => _ = config.music.as_mut().map(|music| music.colors = colors),
+            Message::Times(times) => {
+                config.taps = times;
+                return Task::none();
+            }
+            Message::Save => {}
+            Message::Usual => config.taps = Times::default(),
             Message::Start => {
                 match start() {
-                    Ok(()) => self.service.active = Some(true),
+                    Ok(()) => self.service.state = Some(State::check()),
                     Err(e) => self.complain(format!("The service did not start: {e:#}")),
                 }
                 return Task::none();
             }
         }
-        if self.service.config != old {
+        if self.service.config != old || save {
             let new = self.service.config.clone();
             let result = Config::edit(|config| {
                 *config = new;
@@ -133,11 +168,11 @@ impl App {
     fn view_service(&self) -> Element<'_, Main> {
         let service = &self.service;
         let config = &service.config;
-        let state = match service.active {
-            Some(true) => row![text("It is running.").size(14).style(text::success)],
-            Some(false) => row![
-                text("It is not running, so the screen's buttons do nothing.").size(14).style(style::problem),
-                style::press("Start it", Message::Start)
+        let state = match service.state.map(|state| (state.problem(), state.active)) {
+            Some((None, _)) => row![text("It is running.").size(14).style(text::success)],
+            Some((Some(problem), active)) => row![
+                text(problem).size(14).style(style::problem),
+                (!active).then(|| style::press("Start it", Message::Start))
             ],
             None => row![],
         };
@@ -191,9 +226,56 @@ impl App {
                 .spacing(6)
             ),
             style::labelled("Bars that follow the music", row(modes).spacing(6)),
-            colors
+            colors,
+            view_times(&config.taps)
         ]
         .spacing(20);
         Element::from(container(content).style(style::card).padding(20).width(Fill)).map(Main::Service)
     }
+}
+
+/// The times around the taps on the screen.
+fn view_times(times: &Times) -> Element<'_, Message> {
+    let line =
+        |name: String, range: RangeInclusive<u64>, value: u64, change: fn(&mut Times, usize, u64), index| {
+            // Sliders have no large numbers.
+            let small = |value: u64| u32::try_from(value).unwrap_or(u32::MAX);
+            let changed = move |value: u32| {
+                let mut times = times.clone();
+                change(&mut times, index, value.into());
+                Message::Times(times)
+            };
+            row![
+                text(name).size(14).width(330),
+                slider(small(*range.start())..=small(*range.end()), small(value), changed)
+                    .step(100_u32)
+                    .on_release(Message::Save)
+                    .width(220),
+                text(format!("{value} ms")).size(14)
+            ]
+            .spacing(12)
+            .align_y(Center)
+        };
+    let look = |times: &mut Times, _, value| times.look_ms = value;
+    let settle = |times: &mut Times, _, value| times.settle_ms = value;
+    let count = u64::try_from(times.ask_ms.len()).unwrap_or(1).max(1);
+    let asks = times.ask_ms.iter().zip(0_u64..).enumerate().map(|(index, (value, place))| {
+        // Room for those before and after it.
+        let first = Times::ASK.start() + place * Times::APART;
+        let last = Times::ASK.end() - (count - 1 - place) * Times::APART;
+        let name = if index == 0 { "Ask the screen for its page after" } else { "and again after" };
+        line(name.into(), first..=last, *value, Times::set_ask, index).into()
+    });
+    let usual = (*times != Times::default()).then(|| style::press("Usual times", Message::Usual));
+    style::labelled(
+        "When the keyboard comes or changes its connection",
+        column![
+            line("Look for it every".into(), Times::LOOK, times.look_ms, look, 0),
+            line("Leave it to the desktop first for".into(), Times::SETTLE, times.settle_ms, settle, 0),
+            column(asks).spacing(8),
+            text("The screen can only be asked while the cable is in.").size(12).style(style::muted),
+            usual
+        ]
+        .spacing(8),
+    )
 }

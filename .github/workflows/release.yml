@@ -2,7 +2,7 @@
 #
 # To release: set the version in Cargo.toml, commit, then
 #   git tag v0.1.0 && git push origin main v0.1.0
-# This tests and builds both programs and attaches them to a new GitHub release.
+# This tests and builds the programs and attaches them to a new GitHub release.
 # Started by hand under Actions, it does the same but releases nothing. The
 # archive is then with the run.
 name: Release

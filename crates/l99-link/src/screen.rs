@@ -71,6 +71,18 @@ impl Screen {
         }
     }
 
+    /// The number of the page that is open. Nothing while the screen is still starting,
+    /// when one of our own pages is there for a moment.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen does not answer.
+    pub fn page(&mut self) -> Result<Option<u16>, LinkError> {
+        let page = self.read(screen::PAGE, 1)?.first().copied();
+        let starting = page == Some(WAITING) && self.read(screen::STARTED, 1)? != [screen::HAS_STARTED];
+        Ok(page.filter(|_| !starting))
+    }
+
     /// Opens the Home page if the screen did not get there by itself. It stays dark on
     /// its first page if it missed the keyboard's signal to start, and black on the next
     /// one if that came twice. Returns whether that was the case.

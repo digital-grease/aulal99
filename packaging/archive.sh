@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Builds both programs and packs them with the files from this folder, as
+# Builds the programs and packs them with the files from this folder, as
 # target/archive/aulal99-v0.1.0-x86_64-linux.tar.gz with a checksum beside it.
 # The paths inside are those of the repository, so the README fits both.
 set -eu
@@ -10,12 +10,13 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 name="aulal99-v$version-$(uname -m)-linux"
 
-cargo build --release --locked --package aulal99 --package aulal99-app
+cargo build --release --locked --workspace
 
 work=$(mktemp -d)
 trap 'rm -r "$work"' EXIT
 mkdir "$work/$name" "$work/$name/packaging"
-cp target/release/aulal99 target/release/aulal99-app README.md LICENSE "$work/$name"
+cp target/release/aulal99 target/release/aulal99-app target/release/aulal99-taps "$work/$name"
+cp README.md LICENSE "$work/$name"
 cp -r LICENSES docs "$work/$name"
 cp packaging/70-aulal99.* packaging/aulal99.* "$work/$name/packaging"
 

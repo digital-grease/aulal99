@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use image::imageops::FilterType;
 use l99_profile::Color;
-use l99_proto::resource::{Area, Art, DEGREES, FREE_ICONS, FREE_PAGES, HOME, Key, Resource, Touch};
+use l99_proto::resource::{Area, Art, DEGREES, FREE_ICONS, FREE_PAGES, HOME, NUMPAD, Resource, Touch};
 use l99_proto::upload::{HEIGHT, Upload, WIDTH};
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
 
-use crate::layout::{KEYS, Known, Layout, Page, PageButton};
+use crate::layout::{KEYS, Known, Layout, Page, PageButton, Signals};
 
 const FONTS: &str = "Noto Sans, Inter, Cantarell, DejaVu Sans, Liberation Sans, Arial, sans-serif";
 /// Space between buttons.
@@ -229,25 +229,33 @@ pub fn areas(count: usize, edge: usize) -> Vec<Area> {
     (0..count).map(place).collect()
 }
 
-/// Opens another page. Num Lock is off on our own pages. That is how the
-/// computer can tell their buttons from the Numpad, so it changes on the way from
-/// and to the Home page.
-fn link(area: Area, from: usize, to: usize) -> Touch {
+/// Opens another page, and tells the computer when it is one of ours or no longer is.
+/// That is how it can tell their buttons from the Numpad.
+fn link(signals: Signals, area: Area, from: usize, to: usize) -> Touch {
     let ours = |page| FREE_PAGES.contains(&page);
-    let key = (ours(from) != ours(to)).then_some(Key::NumLock);
+    // The screen cannot open the second page and send a key at once. But the first one
+    // has already told by then.
+    let key = match (ours(from), ours(to)) {
+        (_, true) if to == FREE_PAGES[0] => Some(signals.open.key()),
+        (true, false) => Some(signals.close.key()),
+        _ => None,
+    };
     Touch { area, key, normal: None, pressed: None, page: Some(to) }
 }
 
 /// The strips along the edges that make a swipe change the page. At both ends of
 /// the row, a strip that does nothing keeps the swipe from setting off a button.
-fn swipes(row: &[usize], edge: usize) -> Vec<(usize, Touch)> {
+fn swipes(signals: Signals, row: &[usize], edge: usize) -> Vec<(usize, Touch)> {
     let strip = |page: usize, on_the_right: bool| {
         let (width, y) = if page == HOME { (edge.min(HOME_EDGE), HOME_TOP) } else { (edge, TOP) };
         Area { x: if on_the_right { WIDTH - width } else { 0 }, y, width, height: HEIGHT - y }
     };
     let between = |pair: &[usize]| {
         let (left, right) = (pair[0], pair[1]);
-        [(left, link(strip(left, true), left, right)), (right, link(strip(right, false), right, left))]
+        [
+            (left, link(signals, strip(left, true), left, right)),
+            (right, link(signals, strip(right, false), right, left)),
+        ]
     };
     let wall = |area| Touch { area, key: None, normal: None, pressed: None, page: None };
     let mut strips: Vec<_> = row.windows(2).flat_map(between).collect();
@@ -264,13 +272,14 @@ pub fn build(factory: &[u8], layout: &Layout, fahrenheit: bool, uploads: &[Uploa
     let mut file = Resource::new(factory)?;
     let left = layout.left.iter().rev().copied().map(Known::number);
     let ours = FREE_PAGES.into_iter().take(layout.pages.len());
-    let swipes = swipes(&left.chain([HOME]).chain(ours).collect::<Vec<_>>(), layout.edge);
+    let signals = layout.signals;
+    let swipes = swipes(signals, &left.chain([HOME]).chain(ours).collect::<Vec<_>>(), layout.edge);
     let mut keys = KEYS.into_iter().zip(FREE_ICONS.step_by(2));
     for (index, (Page { buttons, .. }, number)) in layout.pages.iter().zip(FREE_PAGES).enumerate() {
         let areas = areas(buttons.len(), layout.edge);
         let page = painter.page(layout, index, &areas, false)?;
         let pressed = painter.page(layout, index, &areas, true)?;
-        let mut touches = vec![link(BACK, number, HOME)];
+        let mut touches = vec![link(signals, BACK, number, HOME)];
         touches.extend(swipes.iter().filter(|(on, _)| *on == number).map(|(_, touch)| *touch));
         for (area, (key, icon)) in areas.iter().zip(&mut keys) {
             file.add_icon(icon + 1, &pressed.crop(*area))?;
@@ -295,10 +304,12 @@ pub fn build(factory: &[u8], layout: &Layout, fahrenheit: bool, uploads: &[Uploa
         }
     }
     file.add_to_home(&painter.tile(&layout.pages[0].title)?, (153, 281))?;
-    file.add_touches(HOME, &[link(TILE, HOME, FREE_PAGES[0])])?;
+    file.add_touches(HOME, &[link(signals, TILE, HOME, FREE_PAGES[0])])?;
     for (page, touch) in swipes.iter().filter(|(page, _)| !FREE_PAGES.contains(page)) {
         file.add_touches(*page, &[*touch])?;
     }
+    // Otherwise this key would say that one of our pages is open.
+    file.silence(NUMPAD, signals.open.key())?;
     if fahrenheit {
         file.replace_icon(DEGREES, &painter.paint(13, 14, DEGREES_FAHRENHEIT)?)?;
     }
@@ -368,7 +379,7 @@ fn collect(folder: &Path, name: &str, depth: usize, found: &mut Vec<(u64, PathBu
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use l99_proto::resource::View;
+    use l99_proto::resource::{Key, View};
 
     use super::*;
 
@@ -391,26 +402,35 @@ mod tests {
 
     #[test]
     fn swipes_lead_along_the_row_and_back() {
-        let swipes = swipes(&[19, HOME, 29, 24], 36);
-        let found: Vec<_> = swipes
-            .iter()
-            .map(|(on, touch)| (*on, touch.area.x > 0, touch.page, touch.key.is_some()))
-            .collect();
+        let swipes = swipes(Signals::default(), &[19, HOME, 29, 24], 36);
+        let found: Vec<_> =
+            swipes.iter().map(|(on, touch)| (*on, touch.area.x > 0, touch.page, touch.key)).collect();
         let expected = [
-            (19, true, Some(HOME), false),
-            (HOME, false, Some(19), false),
-            (HOME, true, Some(29), true),
-            (29, false, Some(HOME), true),
-            (29, true, Some(24), false),
-            (24, false, Some(29), false),
-            (19, false, None, false),
-            (24, true, None, false),
+            (19, true, Some(HOME), None),
+            (HOME, false, Some(19), None),
+            (HOME, true, Some(29), Some(Key::NumLock)),
+            (29, false, Some(HOME), Some(Key::Plus)),
+            (29, true, Some(24), None),
+            (24, false, Some(29), Some(Key::NumLock)),
+            (19, false, None, None),
+            (24, true, None, None),
         ];
         assert_eq!(found, expected);
         let width = |page| if page == HOME { 30 } else { 36 };
         assert!(swipes.iter().all(|(page, touch)| touch.area.width == width(*page)));
         let ours = swipes.iter().filter(|(page, _)| *page != HOME);
         assert!(ours.map(|(_, touch)| touch.area.y).all(|y| y > BACK.y + BACK.height));
+    }
+
+    #[test]
+    fn signals_have_the_usages_that_the_keyboard_gives_them() {
+        use crate::layout::Signal::{Asterisk, Enter, Minus, NumLock, Plus, Slash};
+        // Both from the table in the keyboard's firmware, which starts at key 0x30.
+        let table =
+            [0x53, 0x54, 0x55, 0x56, 0x5F, 0x60, 0x61, 0x57, 0x5C, 0x5D, 0x5E, 0x59, 0x5A, 0x5B, 0x58];
+        for signal in [NumLock, Slash, Asterisk, Minus, Plus, Enter] {
+            assert_eq!(table[usize::from(signal.key() as u16) - 0x30], signal.usage(), "{signal:?}");
+        }
     }
 
     #[test]
@@ -421,7 +441,14 @@ mod tests {
         let buttons = vec![button("a < b && c"), button("\u{1b}\n")];
         let page = Page { title: "<&'\"]]>".into(), buttons };
         painter.tile(&page.title).unwrap();
-        painter.page(&Layout { left: vec![], edge: 36, pages: vec![page] }, 0, &areas(2, 36), true).unwrap();
+        painter
+            .page(
+                &Layout { left: vec![], edge: 36, signals: Signals::default(), pages: vec![page] },
+                0,
+                &areas(2, 36),
+                true,
+            )
+            .unwrap();
     }
 
     #[test]

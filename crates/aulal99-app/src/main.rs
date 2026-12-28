@@ -84,6 +84,12 @@ struct App {
     notice: Option<(String, bool)>,
 }
 
+/// While the screen leaves update mode, which looks as if nothing happened.
+const RESTARTING: &str = "The screen is restarting, which takes about 10 seconds. Do not press the keys again \
+    meanwhile, or it goes back into update mode.";
+const BACK_AGAIN: &str = "The screen is in update mode again, because the keys were pressed twice. Hold Fn, press \
+    X, 0, 6 once, and wait about 10 seconds.";
+
 /// What is known about the keyboard, and when it was asked.
 struct Keyboard {
     connection: Connection,
@@ -160,7 +166,7 @@ enum Message {
     Seen(ScreenState, bool),
     Focused(bool),
     Check,
-    Checked(Connection, bool),
+    Checked(Connection, service::State),
     Loaded(Catalog),
     Drawn(draw::Reply),
     Pages(pages::Message),
@@ -237,9 +243,17 @@ impl App {
                 return self.update(Message::Seen(screen_state(), is_wired()));
             }
             Message::Seen(screen, wired) => {
-                (self.screen, self.keyboard.wired) = (screen, wired);
-                if screen == ScreenState::Normal && std::mem::take(&mut self.leaving) {
-                    self.tell("The screen is back, with your new pages.");
+                let before = std::mem::replace(&mut self.screen, screen);
+                self.keyboard.wired = wired;
+                if self.leaving && screen != before {
+                    match screen {
+                        ScreenState::Normal => {
+                            self.leaving = false;
+                            self.tell("The screen is back, with your new pages.");
+                        }
+                        ScreenState::Absent => self.tell(RESTARTING),
+                        ScreenState::Updating => self.tell(BACK_AGAIN),
+                    }
                 }
                 if self.is_check_due() {
                     return self.check();
@@ -247,8 +261,8 @@ impl App {
             }
             Message::Focused(focused) => self.keyboard.focused = focused,
             Message::Check => return self.check(),
-            Message::Checked(connection, active) => {
-                (self.keyboard.connection, self.service.active) = (connection, Some(active));
+            Message::Checked(connection, state) => {
+                (self.keyboard.connection, self.service.state) = (connection, Some(state));
                 (self.keyboard.checking, self.keyboard.checked) = (false, Instant::now());
             }
             Message::Loaded(catalog) => {
@@ -307,8 +321,8 @@ impl App {
         }
         self.keyboard.checking = true;
         self.keyboard.asked = Some((self.screen, self.keyboard.wired));
-        board::quick(|| (Connection::find(), service::is_active()))
-            .map(|(connection, active)| Message::Checked(connection, active))
+        board::quick(|| (Connection::find(), service::State::check()))
+            .map(|(connection, state)| Message::Checked(connection, state))
     }
 
     /// Whether something would be lost if this window closed now.
@@ -557,6 +571,8 @@ mod tests {
 
     use super::*;
 
+    const READY: service::State = service::State { active: true, helper: true };
+
     /// The app with the example pages, without anything from this computer.
     pub fn app() -> (App, Receiver<draw::Request>) {
         let (draw, asked) = channel();
@@ -621,9 +637,15 @@ mod tests {
         app.work = Some(Work { leaves: true, ..Work::new("Installing the pages", true) });
         _ = app.update(Message::Work(News::Done(Ok(aulal99::pages::LEAVE.into()))));
         assert!(window(&app).find(aulal99::pages::LEAVE).is_ok());
-        for screen in [ScreenState::Updating, ScreenState::Absent] {
+        // The keys were pressed again too early.
+        for (screen, text) in [
+            (ScreenState::Updating, aulal99::pages::LEAVE),
+            (ScreenState::Absent, RESTARTING),
+            (ScreenState::Updating, BACK_AGAIN),
+            (ScreenState::Absent, RESTARTING),
+        ] {
             _ = app.update(Message::Seen(screen, true));
-            assert!(app.leaving);
+            assert!(app.leaving && window(&app).find(text).is_ok(), "{text}");
         }
         _ = app.update(Message::Seen(ScreenState::Normal, true));
         assert!(window(&app).find("The screen is back, with your new pages.").is_ok());
@@ -635,7 +657,7 @@ mod tests {
         let (mut app, _asked) = app();
         let ago = |time| Instant::now().checked_sub(time).unwrap();
         let answer =
-            |text: &str, answered| Message::Checked(Connection { text: text.into(), answered }, true);
+            |text: &str, answered| Message::Checked(Connection { text: text.into(), answered }, READY);
         let seen = Message::Seen(ScreenState::Absent, false);
         _ = app.update(seen.clone());
         assert!(app.keyboard.checking, "nobody has asked yet");
@@ -737,7 +759,7 @@ mod tests {
         drag(&mut app, terminal, browser);
         assert_eq!(labels(&app, 0)[..2], ["Browser", "Terminal"]);
         drag(&mut app, terminal, settings);
-        assert_eq!(labels(&app, 1), ["Overview", "Show desktop", "Browser", "Settings"]);
+        assert_eq!(labels(&app, 1), ["Louder", "Quieter", "Browser", "Sleep"]);
         // A click without a drag only chooses.
         drag(&mut app, terminal, (terminal.0 + 2.0, terminal.1));
         assert_eq!(labels(&app, 0)[0], "Terminal");
@@ -752,7 +774,7 @@ mod tests {
         let painter = Painter::new();
         app.catalog = Catalog::load();
         app.keyboard.connection.text = "2.4G, battery 100%".into();
-        app.service.active = Some(true);
+        app.service.state = Some(READY);
         let save = |app: &mut App, name: &str| {
             for request in asked.try_iter() {
                 let reply = match request {
@@ -810,5 +832,25 @@ mod tests {
         _ = app.update(Message::Board(board::Message::Kind(board::Kind::Press)));
         _ = app.update(Message::Board(board::Message::Keys("ctrl+shift+t".into())));
         save(&mut app, "key");
+    }
+
+    #[test]
+    fn it_says_why_buttons_do_nothing() {
+        let (mut app, _asked) = app();
+        let connection = || Connection { text: "Wired mode".into(), answered: true };
+        for (state, words) in [
+            (service::State { active: false, ..READY }, "not running"),
+            (service::State { helper: false, ..READY }, "aulal99-taps"),
+        ] {
+            _ = app.update(Message::Checked(connection(), state));
+            let problem = state.problem().unwrap();
+            assert!(problem.contains(words));
+            for section in [Section::Pages, Section::Settings] {
+                _ = app.update(Message::Go(section));
+                assert!(window(&app).find(problem).is_ok(), "{problem}");
+            }
+        }
+        _ = app.update(Message::Checked(connection(), READY));
+        assert!(window(&app).find("It is running.").is_ok());
     }
 }

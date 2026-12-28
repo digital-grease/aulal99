@@ -18,6 +18,7 @@ Debian 12 or anything more recent. `~/.local/bin` has to be in your `PATH`.
 
 ```sh
 install -Dm 755 -t ~/.local/bin aulal99 aulal99-app
+sudo install -g input -m 2755 aulal99-taps /usr/local/bin/
 ```
 
 **From source:** with Rust from [rustup](https://rustup.rs) and a C compiler, run this
@@ -26,6 +27,8 @@ in the repository.
 ```sh
 cargo install --locked --path crates/aulal99
 cargo install --locked --path crates/aulal99-app
+cargo build --locked --release --package aulal99-taps
+sudo install -g input -m 2755 target/release/aulal99-taps /usr/local/bin/
 ```
 
 **Then, for both:** let your user reach the keyboard. This and all other commands below
@@ -36,6 +39,15 @@ sudo install -m 644 packaging/70-aulal99.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=tty
 ```
+
+`aulal99-taps` is only needed for buttons on the screen. Their taps arrive as keys of a
+numpad, from the same device as everything you type, and ordinary programs have no
+access to that. So this small helper gets it, by the group `input`, and nothing else
+does. It asks the kernel for the 17 numpad keys, which the L99 itself does not have, and
+never receives any other. [Its source](crates/aulal99-taps/src/main.rs) is one file.
+
+Nothing depends on one desktop. This is made for all that use systemd, on Wayland or X11,
+and tested on KDE Plasma and niri.
 
 ## The app
 
@@ -48,8 +60,9 @@ Then "AULA L99" is in the application menu. `aulal99-app` starts it too.
 
 - **Screen buttons:** drag buttons to rearrange them, also from one page to the
   other. Each one has a name, an icon, a colour and something to do: start a program,
-  open a website, trigger a KDE shortcut or run a command. Saving makes new actions
-  work at once. A new look needs an install, which the app guides you through.
+  open a website or run a command. On KDE Plasma and niri you can also pick what the
+  desktop itself can do. Saving makes new actions work at once. A new look needs an
+  install, which the app guides you through.
 - **Pictures:** choose one, look at the preview, and store it on the screen.
 - **Lighting, Keys, Macros and Settings:** changes are collected until you click
   Send to keyboard. They are kept in the same files that the commands below use.
@@ -123,16 +136,25 @@ aulal99 music up --colors rainbow
   all. It needs PipeWire. The sound is measured in memory and never stored.
   During music, the Real-time page is updated only every 30 seconds. The usual
   lighting returns about 6 seconds after the music ends.
-- An icon in the system tray tells the battery level and opens the app. At 20% and at
+- An icon in the system tray, if your desktop has one, tells the battery level and opens the app. At 20% and at
   10% a notification reminds you to charge. `tray = false` in the settings hides the
   icon, and so does the app. The warnings stay.
-- Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
+- Settings are in `~/.config/aulal99/service.toml`. The service notices changes. The app
+  has them too, including the times below.
+
+```toml
+[taps]                   # in milliseconds
+look_ms = 500            # how often to look for keyboards that come and go
+settle_ms = 700          # how long a new one is left to the desktop first
+ask_ms = [2000, 6000]    # when to ask the screen for its page after that, over the cable
+```
 
 ## Your own pages of buttons
 
 One or two pages with up to 11 buttons of your own, a new tile for them on the
 Home page, and swipes between screens. Installing them needs the cable. After that
-the buttons also work over the dongle. They need the service above and KDE Plasma.
+the buttons also work over the dongle. They need the service above and the helper
+`aulal99-taps`.
 
 ```sh
 aulal99 pages new                       # writes ~/.config/aulal99/page.toml
@@ -150,15 +172,20 @@ aulal99 pages install
 - Before installing, plug the cable in, choose wired on the screen under
   Settings > Connection, then hold Fn and press X, 0, 6. The first time takes about
   5 minutes. After that, only what has changed is written, often within a minute.
-  Afterwards hold Fn and press X, 0, 6 again. That ends update mode and restarts the
-  screen.
+  Afterwards hold Fn and press X, 0, 6 again, and wait. That ends update mode. The screen
+  needs about 10 seconds to restart, and the same keys would send it back.
 - Pictures that you uploaded with aulal99 are kept. `aulal99 pages install
   --original` brings back AULA's pages without any changes.
 - If the weather is set to degrees Fahrenheit, the Real-time page says so too.
-- Num Lock is off while one of your pages is open. That is how the buttons differ
-  from the screen's Numpad, which goes on typing digits. The service turns Num Lock
-  on again when the screen starts anew. If the two are ever mixed up, tap Num on the
-  Numpad once.
+- Your buttons send the same keys as the screen's Numpad, which goes on typing digits.
+  To tell them apart, the screen presses Num Lock when your pages open, and the Numpad's
+  plus when they close. The service notices that, and your desktop does not. `[signals]`
+  in `page.toml` can choose other keys. The first one stops working on the Numpad.
+- The service turns Num Lock on, because the Numpad would not type digits without it.
+- While the keyboard changes its connection, such a press can get lost, and your buttons
+  type digits. With the cable in, that lasts a few seconds. Without it, go to the Home
+  page and back to your buttons.
+- Pages that were installed with version 0.1.0 have to be installed again.
 - The screen can stay dark when the keyboard wakes up. With pages of your own it
   should go to the Home page by itself after about 4 seconds. With the cable in, the
   service also notices it, whatever pages are installed. If neither helps, switch the
@@ -169,23 +196,15 @@ aulal99 pages install
 
 ## The Numpad as buttons
 
-Without installing anything on the screen, its Numpad can run actions instead of
-typing:
+Without installing anything on the screen, keys of its Numpad can run actions instead of
+typing. The others go on typing. This needs the service and `aulal99-taps` too.
 
 ```sh
-sudo install -m 644 packaging/70-aulal99.hwdb /etc/udev/hwdb.d/
-sudo systemd-hwdb update
-sudo udevadm trigger --subsystem-match=input
-
-aulal99 button set 7 run:konsole
-aulal99 button set 8 kde:kwin/Overview
-aulal99 button set 9 open:https://example.com
+aulal99 button set 7 "run:xdg-open ~"
+aulal99 button set 8 open:https://example.com
+aulal99 button set 9 kde:kwin/Overview     # on KDE Plasma
+aulal99 button remove 9
 ```
-
-The hwdb file makes the Numpad send launch keys instead of digits, for the L99
-only. KDE reports those keys to the service, so nothing has to read your typing.
-To undo it, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run
-`sudo systemd-hwdb update`, and reconnect the keyboard.
 
 ## Pictures on the touchscreen
 

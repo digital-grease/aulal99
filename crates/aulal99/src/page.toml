@@ -6,7 +6,8 @@
 #
 # icon    the name of an icon on this computer, or the path of a picture. Names
 #         that end in -symbolic are drawn in white.
-# action  run:COMMAND, open:ADDRESS or kde:COMPONENT/ACTION
+# action  run:COMMAND, open:ADDRESS, or on KDE Plasma kde:COMPONENT/ACTION, such as
+#         kde:kwin/Overview. On niri, run:niri msg action toggle-overview does the same.
 
 # Swiping in from the right edge of the Home page leads to your first page, and
 # from there to the second. These pages of AULA's are on the other side of the Home
@@ -16,6 +17,13 @@ left = ["real-time", "play"]
 # 320 wide. A wider edge leaves less room for the buttons.
 edge = 36
 
+# Your buttons send the same keys as the screen's Numpad. So the screen presses the first
+# of these when your pages open, and the second when they close. Both can be num-lock,
+# slash, asterisk, minus, plus or enter. The first one stops working on the Numpad.
+[signals]
+open = "num-lock"
+close = "plus"
+
 [[page]]
 title = "Buttons"
 
@@ -23,7 +31,7 @@ title = "Buttons"
 label = "Terminal"
 icon = "utilities-terminal-symbolic"
 color = "#37474f"
-action = "run:konsole"
+action = 'run:${TERMINAL:-xdg-terminal-exec}'
 
 [[page.button]]
 label = "Browser"
@@ -41,7 +49,8 @@ action = 'run:xdg-open "$HOME"'
 label = "Screenshot"
 icon = "camera-photo-symbolic"
 color = "#8e24aa"
-action = "run:spectacle --region"
+# Asks the desktop's own tool, whichever that is.
+action = 'run:busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Screenshot Screenshot "sa{sv}" "" 1 interactive b true'
 
 [[page.button]]
 label = "Mute mic"
@@ -56,22 +65,22 @@ color = "#00897b"
 action = "run:loginctl lock-session"
 
 [[page]]
-title = "Desktop"
+title = "More"
 
 [[page.button]]
-label = "Overview"
-icon = "view-grid-symbolic"
+label = "Louder"
+icon = "audio-volume-high-symbolic"
 color = "#3949ab"
-action = "kde:kwin/Overview"
+action = "run:wpctl set-volume --limit 1.0 @DEFAULT_AUDIO_SINK@ 5%+"
 
 [[page.button]]
-label = "Show desktop"
-icon = "user-desktop-symbolic"
+label = "Quieter"
+icon = "audio-volume-low-symbolic"
 color = "#00838f"
-action = "kde:kwin/Show Desktop"
+action = "run:wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"
 
 [[page.button]]
-label = "Settings"
-icon = "preferences-system-symbolic"
+label = "Sleep"
+icon = "weather-clear-night-symbolic"
 color = "#546e7a"
-action = "run:systemsettings"
+action = "run:systemctl suspend"

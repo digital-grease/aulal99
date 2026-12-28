@@ -3,14 +3,16 @@
 
 //! What the background service does, kept in `service.toml`.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Write as _};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use l99_proto::music::{self, COLORS};
 use serde::{Deserialize, Serialize};
 
@@ -25,13 +27,21 @@ pub struct Config {
     pub weather: Option<Weather>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<Music>,
+    pub taps: Times,
     /// Actions for the keys on the screen's numpad.
     pub buttons: BTreeMap<Button, Task>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { tray: true, live: Live::default(), weather: None, music: None, buttons: BTreeMap::new() }
+        Self {
+            tray: true,
+            live: Live::default(),
+            weather: None,
+            music: None,
+            taps: Times::default(),
+            buttons: BTreeMap::new(),
+        }
     }
 }
 
@@ -109,6 +119,64 @@ impl FromStr for ColorSet {
 impl fmt::Display for ColorSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(COLORS[self.0].name)
+    }
+}
+
+/// Times around the taps on the screen, in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Times {
+    /// How often to look for keyboards that come and go.
+    pub look_ms: u64,
+    /// How long a new keyboard is left to the desktop, which has to see it first.
+    pub settle_ms: u64,
+    /// When to ask the screen for its page after the connection has changed. Needs the
+    /// cable.
+    pub ask_ms: Vec<u64>,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self { look_ms: 500, settle_ms: 700, ask_ms: vec![2000, 6000] }
+    }
+}
+
+impl Times {
+    pub const LOOK: RangeInclusive<u64> = 100..=5000;
+    pub const SETTLE: RangeInclusive<u64> = 0..=5000;
+    pub const ASK: RangeInclusive<u64> = 1000..=30_000;
+    /// The screen's connection can lock up if it is asked too often.
+    pub const APART: u64 = 1000;
+
+    /// Changes one of the times in `ask_ms`, and moves the others out of its way.
+    pub fn set_ask(&mut self, index: usize, value: u64) {
+        for (other, time) in self.ask_ms.iter_mut().enumerate() {
+            let apart = other.abs_diff(index) as u64 * Self::APART;
+            *time = match other.cmp(&index) {
+                Ordering::Less => (*time).min(value.saturating_sub(apart)),
+                Ordering::Equal => value,
+                Ordering::Greater => (*time).max(value + apart),
+            };
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        for (name, range, value) in
+            [("look_ms", Self::LOOK, self.look_ms), ("settle_ms", Self::SETTLE, self.settle_ms)]
+        {
+            ensure!(
+                range.contains(&value),
+                "taps.{name} has to be from {} to {}",
+                range.start(),
+                range.end()
+            );
+        }
+        let range = Self::ASK;
+        let good = self.ask_ms.iter().all(|time| range.contains(time));
+        ensure!(good, "taps.ask_ms can have times from {} to {}", range.start(), range.end());
+        let apart = self.ask_ms.windows(2).all(|pair| pair[1] >= pair[0] + Self::APART);
+        ensure!(apart, "each time in taps.ask_ms has to be at least {} later than the last", Self::APART);
+        Ok(())
     }
 }
 
@@ -230,6 +298,7 @@ impl Config {
         if config.live.seconds == 0 {
             bail!("in {}: live.seconds must be at least 1", path.display());
         }
+        config.taps.check().with_context(|| format!("in {}", path.display()))?;
         Ok(config)
     }
 
@@ -264,6 +333,28 @@ mod tests {
         assert_eq!(config.music.unwrap().lights(), music::Lights::Down(COLORS[7]));
         assert_eq!(config.buttons[&"+".parse().unwrap()], Task::Open("https://example.com/a:b".into()));
         assert_eq!(toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn times_have_limits() {
+        assert!(Times::default().check().is_ok());
+        let with = |text: &str| toml::from_str::<Config>(&format!("[taps]\n{text}")).unwrap().taps;
+        assert!(with("ask_ms = []").check().is_ok());
+        let mut times = with("ask_ms = [2000, 6000, 9000]");
+        times.set_ask(1, 8500);
+        assert_eq!(times.ask_ms, [2000, 8500, 9500]);
+        times.set_ask(2, 3000);
+        assert_eq!(times.ask_ms, [1000, 2000, 3000]);
+        assert!(times.check().is_ok());
+        assert_eq!(with("settle_ms = 0"), Times { settle_ms: 0, ..Times::default() });
+        for (text, words) in [
+            ("look_ms = 50", "from 100 to 5000"),
+            ("settle_ms = 5001", "from 0 to 5000"),
+            ("ask_ms = [500]", "from 1000 to 30000"),
+            ("ask_ms = [2000, 2500]", "1000 later"),
+        ] {
+            assert!(with(text).check().unwrap_err().to_string().contains(words), "{text}");
+        }
     }
 
     #[test]

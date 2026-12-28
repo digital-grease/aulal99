@@ -33,5 +33,5 @@ toml.workspace = true
 ureq.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
-wayland-protocols-plasma.workspace = true
+x11rb.workspace = true
 zbus.workspace = true

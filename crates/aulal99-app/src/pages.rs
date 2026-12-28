@@ -18,10 +18,10 @@ use l99_profile::Color as Paint;
 use l99_proto::resource::FREE_PAGES;
 use l99_proto::upload::{HEIGHT, WIDTH};
 
-use crate::desktop::matches;
+use crate::desktop::{NIRI, matches};
 use crate::draw::Request;
 use crate::jobs::{self, News};
-use crate::{App, Message as Main, Work, style};
+use crate::{App, Message as Main, Work, service, style};
 
 /// How large the pages are on the computer.
 const SCALE: f32 = 0.85;
@@ -73,7 +73,7 @@ impl Kind {
     const ALL: [(Self, &str); 5] = [
         (Self::Program, "Program"),
         (Self::Address, "Website"),
-        (Self::Shortcut, "KDE"),
+        (Self::Shortcut, "Desktop"),
         (Self::Command, "Command"),
         (Self::Nothing, "Nothing"),
     ];
@@ -82,6 +82,7 @@ impl Kind {
         match action {
             None => Self::Nothing,
             Some(Do::Run(command)) if command.starts_with(LAUNCH) && !command.contains('$') => Self::Program,
+            Some(Do::Run(command)) if command.starts_with(NIRI) => Self::Shortcut,
             Some(Do::Run(_)) => Self::Command,
             Some(Do::Open(_)) => Self::Address,
             Some(Do::Kde { .. }) => Self::Shortcut,
@@ -107,7 +108,7 @@ pub enum Message {
     Icon(Option<String>),
     BrowseIcon,
     Program(String),
-    Shortcut(String, String),
+    Shortcut(Do),
     Edge(u16),
     Row(Known, bool),
     Save,
@@ -316,9 +317,9 @@ impl App {
                     button.action = Some(Do::Run(format!("{LAUNCH}{id}")));
                 }
             }
-            Message::Shortcut(component, action) => {
+            Message::Shortcut(action) => {
                 editor.chooser = None;
-                _ = editor.button_mut().map(|button| button.action = Some(Do::Kde { component, action }));
+                _ = editor.button_mut().map(|button| button.action = Some(action));
             }
             Message::Edge(edge) => editor.layout.edge = edge.into(),
             Message::Row(known, on) => {
@@ -419,6 +420,7 @@ impl App {
         };
         let right = container(right).style(style::card).padding(18).width(Fill).height(Fill);
         let content = row![scrollable(left).spacing(8), right].spacing(20);
+        let problem = self.service.state.and_then(service::State::problem);
         Element::from(
             column![
                 row![
@@ -430,6 +432,7 @@ impl App {
                     style::press("Install on keyboard…", Message::Prepare(true)).style(style::strong)
                 ]
                 .align_y(Center),
+                problem.map(|problem| text(problem).size(13).style(style::problem)),
                 content.height(Fill)
             ]
             .spacing(18),
@@ -529,7 +532,11 @@ impl App {
         .spacing(8)
         .align_y(Center);
         let kind = Kind::of(chosen.action.as_ref());
-        let kinds = Kind::ALL.map(|(this, name)| {
+        // Only some desktops tell what they can do.
+        let desktop = self.catalog.desktop;
+        let known = move |this: &Kind| *this != Kind::Shortcut || desktop.is_some() || kind == *this;
+        let kinds = Kind::ALL.into_iter().filter(move |(this, _)| known(this)).map(move |(this, name)| {
+            let name = if this == Kind::Shortcut { desktop.unwrap_or(name) } else { name };
             button(text(name).size(14))
                 .padding([7, 12])
                 .style(style::choice(this == kind))
@@ -577,6 +584,11 @@ impl App {
                 let name = self.catalog.program(id).map_or(id, |program| &program.name);
                 change(format!("Opens {name}"), Chooser::Program)
             }
+            (Some(action), Kind::Shortcut) => {
+                let known = self.catalog.shortcuts.iter().find(|shortcut| shortcut.action == *action);
+                let name = known.map_or_else(|| action.to_string(), |shortcut| shortcut.name.clone());
+                change(name, Chooser::Shortcut)
+            }
             (Some(Do::Run(command)), _) => column![
                 style::field("Command", command, Message::Command),
                 text("Runs in a shell, as you.").size(12).style(style::muted)
@@ -589,13 +601,7 @@ impl App {
             ]
             .spacing(6)
             .into(),
-            (Some(Do::Kde { component, action }), _) => {
-                let known = |s: &&crate::desktop::Shortcut| s.component == *component && s.action == *action;
-                let name =
-                    self.catalog.shortcuts.iter().find(known).map_or(action, |shortcut| &shortcut.name);
-                change(name.clone(), Chooser::Shortcut)
-            }
-            (None, _) => text("A tap does nothing.").size(13).style(style::muted).into(),
+            _ => text("A tap does nothing.").size(13).style(style::muted).into(),
         }
     }
 
@@ -643,7 +649,7 @@ impl App {
                 let shown =
                     self.catalog.shortcuts.iter().filter(|s| matches(&s.name, &editor.search)).take(200);
                 column(shown.map(|shortcut| {
-                    let message = Message::Shortcut(shortcut.component.clone(), shortcut.action.clone());
+                    let message = Message::Shortcut(shortcut.action.clone());
                     line(text(shortcut.name.clone()).size(14).into(), message)
                 }))
                 .into()
@@ -652,7 +658,7 @@ impl App {
         let (title, hint) = match chooser {
             Chooser::Icon => ("Choose an icon", "Search, for example music or mail"),
             Chooser::Program => ("Choose a program", "Search programs"),
-            Chooser::Shortcut => ("Choose a KDE shortcut", "Search, for example desktop or volume"),
+            Chooser::Shortcut => ("Choose a desktop action", "Search, for example window or volume"),
         };
         column![
             row![
@@ -695,6 +701,10 @@ impl App {
         };
         let state = match self.screen {
             ScreenState::Absent => text("The screen is not connected. Is the cable in?").style(style::muted),
+            ScreenState::Normal if !self.keyboard.wired => {
+                text("The keyboard is not in wired mode yet. Until then, the keys in step 2 do nothing.")
+                    .style(style::problem)
+            }
             ScreenState::Normal => text("Waiting for the screen to show Bootloader.").style(style::muted),
             ScreenState::Updating => text("The screen is ready.").style(text::success),
         };
@@ -704,7 +714,7 @@ impl App {
             step("1", "Plug the cable in, and choose wired on the screen under Settings > Connection."),
             step("2", "Hold Fn and press X, 0, 6. The screen then shows \"Bootloader\"."),
             step("3", "Click Install. Only what has changed is written, which usually takes about a minute."),
-            step("4", "Hold Fn and press X, 0, 6 again. The screen then restarts with the new pages."),
+            step("4", "Hold Fn and press X, 0, 6 once more, and wait about 10 seconds for the new pages."),
             state.size(14),
             style::press("Install", go).style(style::strong),
             text(
@@ -883,14 +893,14 @@ mod tests {
         assert_eq!(labels(&editor)[0][..3], ["Browser", "Files", "Terminal"]);
         assert_eq!(editor.selected, Some((0, 2)));
         editor.shift((0, 2), (1, 1));
-        assert_eq!(labels(&editor)[1], ["Overview", "Terminal", "Show desktop", "Settings"]);
+        assert_eq!(labels(&editor)[1], ["Louder", "Terminal", "Quieter", "Sleep"]);
         // Dropped on the empty part of a page, it goes to the end.
         editor.shift((1, 0), (1, 4));
-        assert_eq!(labels(&editor)[1], ["Terminal", "Show desktop", "Settings", "Overview"]);
+        assert_eq!(labels(&editor)[1], ["Terminal", "Quieter", "Sleep", "Louder"]);
         for _ in 0..9 {
             editor.shift((1, 0), (0, 0));
         }
-        assert_eq!(labels(&editor)[1], ["Overview"], "a page cannot become empty");
+        assert_eq!(labels(&editor)[1], ["Louder"], "a page cannot become empty");
         assert_eq!(editor.layout.buttons().count(), 9);
     }
 
@@ -917,6 +927,7 @@ mod tests {
         assert_eq!(kind("run:gtk-launch \"$(xdg-settings get default-web-browser)\""), Kind::Command);
         assert_eq!(kind("open:https://example.com"), Kind::Address);
         assert_eq!(kind("kde:kwin/Overview"), Kind::Shortcut);
+        assert_eq!(kind("run:niri msg action toggle-overview"), Kind::Shortcut);
         assert_eq!(Kind::of(None), Kind::Nothing);
     }
 }

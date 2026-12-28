@@ -27,8 +27,9 @@ const AGAIN: &str = "The screen's pages may be incomplete, and it stays in updat
 
 /// How to leave update mode. The same keys end it, for the screen and the keyboard. If
 /// only the screen restarted, the keyboard would go on ignoring it.
-pub const LEAVE: &str = "Now hold Fn and press X, 0, 6 once more. The screen then restarts and works as usual. \
-    Switching the keyboard off and on does the same.";
+pub const LEAVE: &str = "Now hold Fn and press X, 0, 6 once more, and then wait. The screen needs about 10 \
+    seconds to restart, and the same keys would send it back into update mode. Switching the keyboard off and on \
+    works too.";
 
 /// Which pages to work with.
 #[derive(Debug, Clone, Default, clap::Args)]
