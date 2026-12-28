@@ -5,8 +5,6 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,13 +12,11 @@ use l99_link::{Identity, Progress, UpdateMode};
 use l99_proto::install::{BLOCK, CHUNK, Comparison, Pages, Report};
 use l99_proto::resource::{Art, FREE_PAGES, HOME, REAL_TIME, View};
 use sha2::{Digest as _, Sha256};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use zbus::OwnedFd;
 
 use crate::layout::Layout;
-use crate::percent::Percent;
 use crate::service::config::Config;
-use crate::{design, picture};
+use crate::{Event, design, picture};
 
 /// `UartTFT-II_Flash.bin` from AULA's reset package of 2026-05-25. gregbrunk,
 /// softce, ElliottSancrant, jspark910402 and miniz3210 list the same hash.
@@ -34,20 +30,20 @@ const SWITCH: &str = "The screen is restarting. Now switch the keyboard off and 
     ignores taps on the screen's Numpad.";
 
 /// Which pages to work with.
-#[derive(clap::Args)]
+#[derive(Debug, Clone, Default, clap::Args)]
 pub struct Source {
     /// AULA's own pages, without yours. Its photo and animation come back too.
     #[arg(long)]
-    original: bool,
+    pub original: bool,
     /// Where to get AULA's pages: the screen reset program from the reset package
     /// of 2026-05-25. It is only read. Needed the first time.
     #[arg(long, value_name = "FILE")]
-    factory: Option<PathBuf>,
+    pub factory: Option<PathBuf>,
 }
 
 impl Source {
     /// The whole file for the screen.
-    fn build(&self) -> Result<Vec<u8>> {
+    pub fn build(&self) -> Result<Vec<u8>> {
         let factory = factory(self.factory.as_deref())?;
         if self.original {
             return Ok(factory);
@@ -100,9 +96,18 @@ const GAP: usize = 16;
 const PROGRAM_LEN: usize = 194_946_048;
 const PROGRAM_PAGES: std::ops::Range<usize> = 0x3FD_D1B4..0x3FD_D1B4 + 127_599_044;
 
+fn factory_path() -> Result<PathBuf> {
+    Ok(crate::edit::data_dir()?.join("factory-pages.bin"))
+}
+
+/// Whether AULA's file is on this computer already.
+pub fn has_factory() -> bool {
+    factory_path().is_ok_and(|path| path.exists())
+}
+
 /// AULA's file, which is kept after the first time.
-fn factory(file: Option<&Path>) -> Result<Vec<u8>> {
-    let kept = crate::edit::data_dir()?.join("factory-pages.bin");
+pub fn factory(file: Option<&Path>) -> Result<Vec<u8>> {
+    let kept = factory_path()?;
     let Some(file) = file else {
         let data = std::fs::read(&kept).with_context(|| {
             format!("reading {}. Name AULA's file once with --factory FILE", kept.display())
@@ -134,7 +139,7 @@ pub fn check(source: &Source, log: Option<&Path>) -> Result<()> {
     if let Some(log) = log {
         std::fs::write(log, format!("{:x?}\n{}", result.as_ref().ok(), describe(&reports, &[])))?;
     }
-    introduce(&result?);
+    say!("{}", introduce(&result?));
     say!("{}", Verdict::new(&pages, &reports));
     restarted.context("the check is done, but the screen did not restart. Switch the keyboard off and on")?;
     say!("Nothing was changed. {SWITCH}");
@@ -142,84 +147,96 @@ pub fn check(source: &Source, log: Option<&Path>) -> Result<()> {
 }
 
 /// Installs the pages. Writes only what is different, unless `everything` is set or
-/// that does not work.
-pub fn install(source: &Source, everything: bool, log: Option<&Path>) -> Result<()> {
+/// that does not work. Must not be interrupted.
+pub fn install(
+    source: &Source,
+    everything: bool,
+    log: Option<&Path>,
+    report: &mut dyn FnMut(Event),
+) -> Result<()> {
     let pages = Pages::new(source.build()?).context("the file is empty or too large")?;
 
     let mut screen = UpdateMode::open()?;
     let awake = stay_awake();
     if let Err(e) = &awake {
-        say!("Could not keep this computer from going to sleep, so make sure that it does not: {e:#}");
+        report(Event::note(format!(
+            "Could not keep this computer from going to sleep, so make sure that it does not: {e:#}"
+        )));
     }
     let identity = screen.identify().context("nothing was changed")?;
-    introduce(&identity);
+    report(Event::Note(introduce(&identity)));
     if identity.chip.is_none() {
         screen.restart()?;
         bail!("nobody has installed pages on this memory chip yet, so nothing was changed");
     }
-    // Stopping halfway would leave the pages incomplete.
-    let interrupted = Arc::new(AtomicBool::new(false));
-    for signal in [SIGINT, SIGTERM, SIGHUP] {
-        signal_hook::flag::register(signal, Arc::clone(&interrupted))?;
-    }
-    let mut job = Job { screen, identity, pages, interrupted, text: format!("{identity:x?}\n") };
+    let mut job = Job { screen, identity, pages, text: format!("{identity:x?}\n"), report };
     let result = job.run(everything);
     if let Some(log) = log
         && let Err(e) = std::fs::write(log, &job.text)
     {
-        say!("Could not save the log: {e}");
+        (job.report)(Event::note(format!("Could not save the log: {e}")));
     }
     result?;
-    job.screen
+    let Job { screen, report, .. } = job;
+    screen
         .restart()
         .context("the pages are installed, but the screen did not restart. Switch the keyboard off and on")?;
-    say!("{SWITCH}");
+    report(Event::note(SWITCH));
     Ok(())
 }
 
 /// An install under way.
-struct Job {
+struct Job<'a> {
     screen: UpdateMode,
     identity: Identity,
     pages: Pages,
-    interrupted: Arc<AtomicBool>,
     /// What the screen answered.
     text: String,
+    report: &'a mut dyn FnMut(Event),
 }
 
-impl Job {
+impl Job<'_> {
+    fn note(&mut self, text: impl Into<String>) {
+        (self.report)(Event::note(text));
+    }
+
     fn run(&mut self, everything: bool) -> Result<()> {
         let all: Vec<usize> = (0..self.pages.len() / BLOCK).collect();
         if !everything {
-            say!("Comparing the screen's pages with the new ones.");
-            let mut percent = Percent::new("Comparing");
+            self.note("Comparing the screen's pages with the new ones.");
             let mut reports = Vec::new();
             self.screen
                 .checksums(&self.pages, |report| {
                     reports.push(report);
-                    percent.show(reports.len().min(all.len()), all.len());
+                    let done = reports.len().min(all.len());
+                    (self.report)(Event::Progress { what: "Comparing", done, total: all.len() });
                 })
                 .context("nothing was changed")?;
-            drop(percent);
             self.text += &describe(&reports, &[]);
             match Verdict::new(&self.pages, &reports) {
                 Verdict::Same => {
-                    say!("The screen has these pages already.");
+                    self.note("The screen has these pages already.");
                     return Ok(());
                 }
                 Verdict::Different(places) if places.len() <= all.len() / 2 => {
                     let blocks: Vec<usize> = places.iter().map(|place| place / BLOCK).collect();
-                    say!("Writing {} of {} blocks. Leave the cable in.", blocks.len(), all.len());
+                    self.note(format!(
+                        "Writing {} of {} blocks. Leave the cable in.",
+                        blocks.len(),
+                        all.len()
+                    ));
                     let verdict = self.write(&blocks)?;
                     if verdict == Verdict::Same {
                         return Ok(());
                     }
-                    say!("That was not enough: {verdict}");
+                    self.note(format!("That was not enough: {verdict}"));
                 }
                 _ => {}
             }
         }
-        say!("Installing everything. This takes about 5 minutes. Leave the cable in and the keyboard on.");
+        self.note(
+            "Installing everything. This takes about 5 minutes. Leave the cable in and the keyboard on.",
+        );
         let verdict = self.write(&all)?;
         ensure!(verdict == Verdict::Same, "the check afterwards failed: {verdict}. {AGAIN}");
         Ok(())
@@ -228,7 +245,7 @@ impl Job {
     /// Writes these blocks and compares all of them.
     fn write(&mut self, blocks: &[usize]) -> Result<Verdict> {
         let began = Instant::now();
-        let mut watch = Watch::new(self.pages.len() / BLOCK, blocks.len() * BLOCK / CHUNK, &self.interrupted);
+        let mut watch = Watch::new(self.pages.len() / BLOCK, blocks.len() * BLOCK / CHUNK, self.report);
         let result = self.screen.install(&self.identity, &self.pages, blocks, |step| watch.step(step));
         let Watch { repeated, reports, .. } = watch;
         self.text += &describe(&reports, &repeated);
@@ -239,7 +256,9 @@ impl Job {
         if verdict == Verdict::Same {
             let took = began.elapsed().as_secs();
             let (minutes, seconds, again) = (took / 60, took % 60, repeated.len());
-            say!("Installed and checked in {minutes} min {seconds} s, with {again} writes sent again.");
+            self.note(format!(
+                "Installed and checked in {minutes} min {seconds} s, with {again} writes sent again."
+            ));
         }
         Ok(verdict)
     }
@@ -273,43 +292,38 @@ fn stay_awake() -> Result<OwnedFd> {
 struct Watch<'a> {
     blocks: usize,
     writes: usize,
-    interrupted: &'a AtomicBool,
-    percent: Percent,
+    report: &'a mut dyn FnMut(Event),
     repeated: Vec<usize>,
     reports: Vec<Report>,
 }
 
 impl<'a> Watch<'a> {
-    fn new(blocks: usize, writes: usize, interrupted: &'a AtomicBool) -> Self {
-        let percent = Percent::new("Writing");
-        Self { blocks, writes, interrupted, percent, repeated: Vec::new(), reports: Vec::new() }
+    fn new(blocks: usize, writes: usize, report: &'a mut dyn FnMut(Event)) -> Self {
+        Self { blocks, writes, report, repeated: Vec::new(), reports: Vec::new() }
     }
 
     fn step(&mut self, step: Progress) {
         match step {
-            Progress::Written(count) => self.percent.show(count, self.writes),
+            Progress::Written(done) => {
+                (self.report)(Event::Progress { what: "Writing", done, total: self.writes });
+            }
             Progress::Repeated(index) => self.repeated.push(index),
             Progress::Read(report) => {
-                if self.reports.is_empty() {
-                    self.percent = Percent::new("Checking");
-                }
                 self.reports.push(report);
-                self.percent.show(self.reports.len().min(self.blocks), self.blocks);
+                let done = self.reports.len().min(self.blocks);
+                (self.report)(Event::Progress { what: "Checking", done, total: self.blocks });
             }
-        }
-        if self.interrupted.swap(false, Ordering::Relaxed) {
-            say!("\nAn install cannot be stopped halfway, because the pages would be incomplete.");
         }
     }
 }
 
-fn introduce(identity: &Identity) {
+fn introduce(identity: &Identity) -> String {
     let [a, b, c, d] = identity.version;
     let chip = identity.chip.map_or_else(
         || format!("unknown ({:02x?})", identity.chip_reply),
         |chip| format!("{chip:?}").to_uppercase(),
     );
-    say!("Screen version {a:02x} {b:02x} {c:02x} {d:02x}, memory chip {chip}");
+    format!("Screen version {a:02x} {b:02x} {c:02x} {d:02x}, memory chip {chip}")
 }
 
 /// How the screen's pages compare with a file.

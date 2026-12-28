@@ -21,7 +21,7 @@ impl Key {
     pub const FN: Self = Self(96);
 
     /// Keys whose Fn action the keyboard stores but never performs.
-    pub(crate) const DEAD_WITH_FN: [Self; 2] = [Self(101), Self(100)];
+    pub const DEAD_WITH_FN: [Self; 2] = [Self(101), Self(100)];
 
     /// Every key, from the top left.
     pub fn all() -> impl Iterator<Item = Self> {

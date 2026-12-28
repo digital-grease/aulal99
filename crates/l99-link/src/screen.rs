@@ -211,6 +211,27 @@ pub fn screen_connection() -> Option<String> {
     fs::read_to_string(interface.parent()?.join("devnum")).ok()
 }
 
+/// What the screen is doing, as far as its cable tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenState {
+    /// The cable is out, or the screen is off.
+    Absent,
+    /// It works as usual.
+    Normal,
+    /// It waits for new pages.
+    Updating,
+}
+
+/// Looks for the screen without opening it.
+#[must_use]
+pub fn screen_state() -> ScreenState {
+    match find(Path::new("/sys/class/tty")) {
+        None => ScreenState::Absent,
+        Some((_, false)) => ScreenState::Normal,
+        Some((_, true)) => ScreenState::Updating,
+    }
+}
+
 /// Finds the screen's device node by the USB ID of the device behind it, and
 /// whether the screen is in update mode. Its product name is then USB-VCOM.
 fn find(class: &Path) -> Option<(PathBuf, bool)> {

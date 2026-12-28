@@ -6,8 +6,6 @@
 use std::fs::File;
 use std::io::{BufWriter, Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -21,8 +19,6 @@ use l99_link::{Keyboard, Screen};
 use l99_proto::screen;
 use l99_proto::upload::{HEIGHT, MAX_COLORS, Pixels, Slot, Upload, WIDTH};
 
-use crate::percent::Percent;
-
 /// The screen takes this long to draw a full frame, on top of its delay.
 const DRAWING: u32 = 30;
 /// It cannot keep up with frames that follow each other faster than this.
@@ -31,25 +27,27 @@ const FASTEST: u32 = 130;
 const FRAMES: u32 = 168;
 const HOME: u16 = 1;
 
-/// Converts `file`, writes a preview if asked to, and otherwise uploads it.
-pub fn upload(slot: Slot, file: &Path, whole: bool, preview: Option<&Path>) -> Result<()> {
-    let upload = convert(slot, file, whole).with_context(|| format!("in {}", file.display()))?;
-    if let Some(preview) = preview {
-        save_preview(&upload, preview).with_context(|| format!("writing {}", preview.display()))?;
-        say!("Nothing was sent. This is how it will look: {}", preview.display());
-        return Ok(());
-    }
+/// What to do if the screen still shows the old picture.
+pub const REOPEN: &str = "If its page still shows the old picture, leave the page and open it again.";
+
+/// Stores a picture on the screen. Calls `progress` with the number of bytes stored so
+/// far, and stops when that returns `false`.
+pub fn upload(upload: &Upload, progress: impl FnMut(usize) -> bool) -> Result<()> {
     let mut screen = Screen::open()?;
     let page = screen.read(screen::PAGE, 1)?;
     ensure!(page == [HOME], "open the Home page on the keyboard's screen first, then try again");
     // Falling asleep would cut the screen's power. Asking for the battery level
     // restarts the sleep timer. If nobody answers, the keyboard is on Bluetooth.
     _ = Keyboard::open();
-    send(&mut screen, &upload)?;
+    match screen.store(upload, progress) {
+        Ok(true) => {}
+        Ok(false) => bail!("stopped. The picture is incomplete, so upload it or another one again"),
+        Err(e) => Err(e).context(
+            "the upload failed, so the picture is incomplete. Switch the keyboard off and on, then upload it again",
+        )?,
+    }
     // Installing pages replaces it otherwise.
-    keep(&upload).context("it is stored on the screen, but not kept for the next install of pages")?;
-    say!("Stored. If its page still shows the old picture, leave the page and open it again.");
-    Ok(())
+    keep(upload).context("it is stored on the screen, but not kept for the next install of pages")
 }
 
 fn kept_file(slot: Slot) -> Result<PathBuf> {
@@ -84,25 +82,12 @@ pub fn kept() -> Result<Vec<Upload>> {
     Ok(uploads)
 }
 
-fn send(screen: &mut Screen, upload: &Upload) -> Result<()> {
-    let stop = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-    let mut percent = Percent::new("Uploading");
-    let result = screen.store(upload, |stored| {
-        percent.show(stored, upload.len());
-        !stop.load(Ordering::Relaxed)
-    });
-    drop(percent);
-    match result {
-        Ok(true) => Ok(()),
-        Ok(false) => bail!("stopped. The picture is incomplete, so upload it or another one again"),
-        Err(e) => Err(e).context(
-            "the upload failed, so the picture is incomplete. Switch the keyboard off and on, then upload it again",
-        ),
-    }
+/// Converts a picture or animation for the screen.
+pub fn convert(slot: Slot, file: &Path, whole: bool) -> Result<Upload> {
+    convert_file(slot, file, whole).with_context(|| format!("in {}", file.display()))
 }
 
-fn convert(slot: Slot, file: &Path, whole: bool) -> Result<Upload> {
+fn convert_file(slot: Slot, file: &Path, whole: bool) -> Result<Upload> {
     let bytes = std::fs::read(file)?;
     let Ok(format) = image::guess_format(&bytes) else {
         return Upload::converted(slot, bytes).context("this is not a PNG, JPEG, GIF or WebP file");
@@ -269,25 +254,27 @@ fn from_565(color: u16) -> Rgb<u8> {
     Rgb([part(11, 5), part(5, 6), part(0, 5)])
 }
 
-fn save_preview(upload: &Upload, file: &Path) -> Result<()> {
+/// What the screen will show, and for how long each picture.
+pub fn frames(upload: &Upload) -> Result<(Vec<RgbImage>, Duration)> {
     let (frames, delay) = upload.frames()?;
     let (width, height) = dimensions();
     let pictures = frames.iter().map(|pixels| {
         let bytes = pixels.iter().flat_map(|color| from_565(*color).0).collect();
         RgbImage::from_raw(width, height, bytes).context("a frame has the wrong size")
     });
-    if frames.len() == 1 {
-        for picture in pictures {
-            picture?.save_with_format(file, ImageFormat::Png)?;
-        }
-        return Ok(());
+    Ok((pictures.collect::<Result<_>>()?, Duration::from_millis(u64::from(delay) + u64::from(DRAWING))))
+}
+
+pub fn save_preview(upload: &Upload, file: &Path) -> Result<()> {
+    let (pictures, time) = frames(upload)?;
+    if let [picture] = pictures.as_slice() {
+        return Ok(picture.save_with_format(file, ImageFormat::Png)?);
     }
     let mut encoder = GifEncoder::new_with_speed(BufWriter::new(File::create(file)?), 10);
     encoder.set_repeat(Repeat::Infinite)?;
-    let time = Delay::from_numer_denom_ms(u32::from(delay) + DRAWING, 1);
     for picture in pictures {
-        let picture = DynamicImage::ImageRgb8(picture?).into_rgba8();
-        encoder.encode_frame(Frame::from_parts(picture, 0, 0, time))?;
+        let picture = DynamicImage::ImageRgb8(picture).into_rgba8();
+        encoder.encode_frame(Frame::from_parts(picture, 0, 0, Delay::from_saturating_duration(time)))?;
     }
     Ok(())
 }

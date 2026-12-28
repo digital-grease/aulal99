@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use l99_profile::Color;
 use l99_proto::resource::{FREE_PAGES, Key, PHOTOS, PLAY, REAL_TIME};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::service::config::Task;
 
@@ -31,9 +31,11 @@ pub const KEYS: [Key; 11] = [
 ];
 
 const EXAMPLE: &str = include_str!("page.toml");
+/// What the app writes above a layout. The example explains everything.
+const HEADER: &str = "# Written by the aulal99 app. Edit it there or here, but not in both at once.\n\n";
 
 /// The whole file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     /// AULA's pages that a swipe leads to on the left of the Home page, the first
@@ -48,7 +50,7 @@ pub struct Layout {
 }
 
 /// One of AULA's pages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Known {
     RealTime,
@@ -67,7 +69,7 @@ impl Known {
 }
 
 /// A page of buttons.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     /// Names the page. The first one also names the tile on the Home page.
@@ -77,14 +79,16 @@ pub struct Page {
 }
 
 /// A button on the page.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PageButton {
     pub label: String,
     /// Name of an icon on this computer, or path of a picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    #[serde(default = "blue", deserialize_with = "color")]
+    #[serde(default = "blue")]
     pub color: Color,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Task>,
 }
 
@@ -94,10 +98,6 @@ const fn edge() -> usize {
 
 const fn blue() -> Color {
     Color([0x3D, 0x5A, 0xFE])
-}
-
-fn color<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Color, D::Error> {
-    String::deserialize(from)?.parse().map_err(serde::de::Error::custom)
 }
 
 impl Layout {
@@ -119,6 +119,24 @@ impl Layout {
                 text.parse().map(Some).with_context(|| format!("in {}", path.display()))
             }
         }
+    }
+
+    /// The example to start from.
+    pub fn example() -> Result<Self> {
+        EXAMPLE.parse()
+    }
+
+    /// Replaces the file. The running service notices that by itself.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let text = format!("{HEADER}{}", toml::to_string(self)?);
+        // Nothing is saved that could not be loaded again.
+        ensure!(text.parse::<Self>()? == *self, "this layout cannot be saved");
+        fs::create_dir_all(path.parent().context("no config folder")?)?;
+        let new = path.with_extension("new");
+        let mut file = fs::File::create(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(fs::rename(new, path)?)
     }
 
     /// Writes an example to start from. Never overwrites a file.
@@ -184,6 +202,23 @@ mod tests {
         assert!(error(&format!("left = ['settings']\n{page}{button}")).contains("real-time"));
         assert!(error(&format!("{page}{button}action = 'konsole'")).contains("unknown action"));
         assert!(error(&format!("{page}{button}color = 'red'")).contains("red"));
+    }
+
+    #[test]
+    fn a_layout_can_be_saved_and_loaded_again() {
+        let path = std::env::temp_dir().join(format!("aulal99-save-{}.toml", std::process::id()));
+        let mut layout = Layout::example().unwrap();
+        layout.pages[0].buttons[0].icon = None;
+        layout.pages[0].buttons[1].action = None;
+        layout.pages[0].buttons[2].label = "a \"b\" # c".into();
+        layout.save(&path).unwrap();
+        let loaded = Layout::load(&path).unwrap();
+        layout.pages[1].buttons.clear();
+        let empty = layout.save(&path);
+        fs::remove_file(&path).unwrap();
+        layout.pages[1] = Layout::example().unwrap().pages.remove(1);
+        assert_eq!(loaded, Some(layout));
+        assert!(empty.unwrap_err().to_string().contains("needs a button"));
     }
 
     #[test]

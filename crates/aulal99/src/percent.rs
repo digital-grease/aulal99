@@ -17,6 +17,10 @@ impl Percent {
         Self { label, visible: stderr().is_terminal(), shown: None }
     }
 
+    pub const fn label(&self) -> &'static str {
+        self.label
+    }
+
     pub fn show(&mut self, done: usize, total: usize) {
         let percent = done * 100 / total.max(1);
         if self.visible && self.shown != Some(percent) {

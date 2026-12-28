@@ -12,7 +12,7 @@ mod screen;
 mod update;
 
 pub use keyboard::{Cable, Dongle, Keyboard};
-pub use screen::{Screen, screen_connection};
+pub use screen::{Screen, ScreenState, screen_connection, screen_state};
 pub use update::{Identity, Progress, UpdateMode};
 
 use l99_proto::ReplyError;

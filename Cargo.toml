@@ -11,6 +11,7 @@ authors = ["digitalgrease"]
 publish = false
 
 [workspace.dependencies]
+aulal99 = { path = "crates/aulal99" }
 l99-proto = { path = "crates/l99-proto" }
 l99-link = { path = "crates/l99-link" }
 l99-profile = { path = "crates/l99-profile" }
@@ -21,10 +22,14 @@ color_quant = "1.1"
 directories = "6"
 futures-util = { version = "0.3", default-features = false }
 hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
+# Drawn by the processor, so that the app never wakes a graphics card.
+iced = { version = "0.14", default-features = false, features = ["canvas", "crisp", "image-without-codecs", "linux-theme-detection", "smol", "tiny-skia", "wayland", "x11"] }
+iced_test = "0.14"
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = "1"
 realfft = "3.5"
 resvg = { version = "0.51", default-features = false, features = ["system-fonts", "text"] }
+rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

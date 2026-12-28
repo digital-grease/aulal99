@@ -3,33 +3,26 @@
 
 //! Command line tool for the AULA L99 keyboard and touchscreen.
 
-/// Prints a line, and carries on if nobody is reading, as with `| head`.
-macro_rules! say {
-    ($($text:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), $($text)*);
-    }};
-}
-
 mod backup;
-mod design;
-mod edit;
-mod layout;
-mod pages;
+mod commands;
 mod percent;
-mod picture;
-mod service;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::{Context, Result};
+use aulal99::service::config::{Button, ColorSet, Config, Lights, Music, Task};
+use aulal99::{Event, pages, picture, say, service};
 use clap::builder::PossibleValuesParser;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use l99_link::{Cable, Dongle, LinkError, Screen};
 use l99_profile::{Action, Color, Effect, Key};
 use l99_proto::screen;
 use l99_proto::upload::Slot;
-use service::config::{Button, ColorSet, Config, Lights, Music, Task};
+use percent::Percent;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 /// Control the AULA L99 keyboard over its cable or the 2.4G dongle.
 ///
@@ -356,14 +349,14 @@ fn run(command: Command) -> Result<()> {
             status();
             Ok(())
         }
-        Command::Light(light) => edit::light(&light),
-        Command::Colors { keys, all, clear } => edit::colors(keys, all, clear),
-        Command::Remap { keys, fn_layer, reset } => edit::remap(keys, fn_layer, reset),
-        Command::Macro(change) => edit::macros(change),
-        Command::Settings(settings) => edit::settings(&settings),
-        Command::Clock => edit::clock(),
-        Command::Apply => edit::apply(),
-        Command::Profile(command) => edit::profiles(command),
+        Command::Light(light) => commands::light(&light),
+        Command::Colors { keys, all, clear } => commands::colors(keys, all, clear),
+        Command::Remap { keys, fn_layer, reset } => commands::remap(keys, fn_layer, reset),
+        Command::Macro(change) => commands::macros(change),
+        Command::Settings(settings) => commands::settings(&settings),
+        Command::Clock => commands::clock(),
+        Command::Apply => commands::apply_all(),
+        Command::Profile(command) => commands::profiles(command),
         Command::Button(command) => buttons(command),
         Command::Weather { place, fahrenheit } => weather(&place, fahrenheit),
         Command::Music { mode, colors } => music(mode, colors),
@@ -373,17 +366,66 @@ fn run(command: Command) -> Result<()> {
                 Place::Animation => Slot::Animation,
                 Place::Background => Slot::Background,
             };
-            picture::upload(slot, &file, whole, preview.as_deref())
+            upload(slot, &file, whole, preview.as_deref())
         }
         Command::Pages(PageCommand::New) => pages::create(),
         Command::Pages(PageCommand::Preview { picture, source }) => pages::preview(&source, &picture),
         Command::Pages(PageCommand::Install { source, everything, log }) => {
-            pages::install(&source, everything, log.as_deref())
+            install(&source, everything, log.as_deref())
         }
         Command::Pages(PageCommand::Check { source, log }) => pages::check(&source, log.as_deref()),
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }
+}
+
+/// Installs pages and shows how far it is.
+fn install(source: &pages::Source, everything: bool, log: Option<&Path>) -> Result<()> {
+    // Stopping halfway would leave the pages incomplete.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    for signal in [SIGINT, SIGTERM, SIGHUP] {
+        signal_hook::flag::register(signal, Arc::clone(&interrupted))?;
+    }
+    let mut percent: Option<Percent> = None;
+    pages::install(source, everything, log, &mut |event| {
+        match event {
+            Event::Note(text) => {
+                percent = None;
+                say!("{text}");
+            }
+            Event::Progress { what, done, total } => {
+                if percent.as_ref().is_none_or(|percent| percent.label() != what) {
+                    percent = Some(Percent::new(what));
+                }
+                if let Some(percent) = &mut percent {
+                    percent.show(done, total);
+                }
+            }
+        }
+        if interrupted.swap(false, Ordering::Relaxed) {
+            say!("\nAn install cannot be stopped halfway, because the pages would be incomplete.");
+        }
+    })
+}
+
+/// Converts a picture, writes a preview if asked to, and otherwise uploads it.
+fn upload(slot: Slot, file: &Path, whole: bool, preview: Option<&Path>) -> Result<()> {
+    let upload = picture::convert(slot, file, whole)?;
+    if let Some(preview) = preview {
+        picture::save_preview(&upload, preview).with_context(|| format!("writing {}", preview.display()))?;
+        say!("Nothing was sent. This is how it will look: {}", preview.display());
+        return Ok(());
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(SIGINT, Arc::clone(&stop))?;
+    let mut percent = Percent::new("Uploading");
+    picture::upload(&upload, |stored| {
+        percent.show(stored, upload.len());
+        !stop.load(Ordering::Relaxed)
+    })?;
+    drop(percent);
+    say!("Stored. {}", picture::REOPEN);
+    Ok(())
 }
 
 fn buttons(command: Buttons) -> Result<()> {

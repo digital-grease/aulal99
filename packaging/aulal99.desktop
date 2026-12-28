@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=AULA L99
+Comment=Screen buttons, lighting, keys and pictures for the AULA L99
+Exec=aulal99-app
+Icon=aulal99
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=keyboard;macro;rgb;touchscreen;
+StartupWMClass=aulal99

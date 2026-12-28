@@ -41,6 +41,12 @@ pub struct Painter {
     icons: Vec<PathBuf>,
 }
 
+impl Default for Painter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Painter {
     pub fn new() -> Self {
         Self { fonts: FontdbResolver::system(), icons: icon_folders() }
@@ -77,7 +83,7 @@ impl Painter {
     }
 
     /// An icon by name, or a picture by path.
-    fn icon(&self, name: &str, size: usize) -> Result<Art> {
+    pub fn icon(&self, name: &str, size: usize) -> Result<Art> {
         let path = if name.contains('/') {
             PathBuf::from(name)
         } else {
@@ -102,6 +108,11 @@ impl Painter {
             }
         }
         Ok(art)
+    }
+
+    /// The page with this index.
+    pub fn preview(&self, layout: &Layout, index: usize) -> Result<Art> {
+        self.page(layout, index, &areas(layout.pages[index].buttons.len(), layout.edge), false)
     }
 
     /// The page with this index. `pressed` shows every button as it looks during a
@@ -199,7 +210,7 @@ fn hints(content: &mut String, edge: usize, index: usize, pages: usize) -> Resul
 }
 
 /// Where the buttons go: one, two or three next to each other.
-fn areas(count: usize, edge: usize) -> Vec<Area> {
+pub fn areas(count: usize, edge: usize) -> Vec<Area> {
     let columns = match count {
         ..=3 => 1,
         4..=6 => 2,
@@ -320,7 +331,7 @@ fn escape(text: &str) -> String {
 }
 
 /// Folders with icon themes, the more suitable ones first.
-fn icon_folders() -> Vec<PathBuf> {
+pub fn icon_folders() -> Vec<PathBuf> {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let own = env::var_os("XDG_DATA_HOME").map_or_else(|| home.join(".local/share"), PathBuf::from);
     let shared = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());

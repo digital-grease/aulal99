@@ -6,7 +6,8 @@ or the 2.4G dongle. Unofficial, and not affiliated with AULA.
 It sets lighting, per-key colours, key remaps, macros, the sleep timer and
 response time, and it runs actions when you tap the screen's numpad. All of that
 also works wirelessly. Over the cable it stores pictures and animations on the
-touchscreen, and it can add pages of your own buttons to it. A GUI is planned.
+touchscreen, and it can add pages of your own buttons to it. There is an app, and a
+command line tool that can do the same.
 
 ## Set up
 
@@ -14,8 +15,27 @@ touchscreen, and it can add pages of your own buttons to it. A GUI is planned.
 sudo install -m 644 packaging/70-aulal99.rules /etc/udev/rules.d/
 sudo udevadm control --reload
 sudo udevadm trigger --subsystem-match=hidraw --subsystem-match=tty
-cargo build --release
+cargo install --path crates/aulal99
+cargo install --path crates/aulal99-app
 ```
+
+## The app
+
+```sh
+install -Dm 644 packaging/aulal99.desktop ~/.local/share/applications/aulal99.desktop
+install -Dm 644 packaging/aulal99.svg ~/.local/share/icons/hicolor/scalable/apps/aulal99.svg
+```
+
+Then "AULA L99" is in the application menu. `aulal99-app` starts it too.
+
+- **Screen buttons:** drag buttons to rearrange them, also from one page to the
+  other. Each one has a name, an icon, a colour and something to do: start a program,
+  open a website, trigger a KDE shortcut or run a command. Saving makes new actions
+  work at once. A new look needs an install, which the app guides you through.
+- **Pictures:** choose one, look at the preview, and store it on the screen.
+- **Lighting, Keys, Macros and Settings:** changes are collected until you click
+  Send to keyboard. They are kept in the same files that the commands below use.
+
 
 ## Use
 

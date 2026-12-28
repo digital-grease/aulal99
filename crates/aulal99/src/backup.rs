@@ -10,6 +10,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use aulal99::say;
 use l99_link::Cable;
 use l99_proto::cable::Area;
 use serde::{Deserialize, Serialize};
