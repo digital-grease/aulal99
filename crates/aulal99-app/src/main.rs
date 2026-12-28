@@ -14,8 +14,9 @@ mod service;
 mod style;
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use aulal99::Event;
@@ -23,7 +24,7 @@ use aulal99::layout::Layout;
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, progress_bar, row, space, text};
 use iced::{Center, Element, Fill, Size, Subscription, Task, Theme, theme, window};
-use l99_link::{Cable, Dongle, LinkError, ScreenState, screen_state};
+use l99_link::{Cable, Dongle, LinkError, ScreenState, is_wired, screen_state};
 use l99_profile::Profile;
 
 use desktop::Catalog;
@@ -31,6 +32,11 @@ use jobs::News;
 
 /// How often to look whether the screen is there. This only reads a few files.
 const LOOK: Duration = Duration::from_secs(1);
+/// How often to ask a keyboard that does not answer. That does not wake it.
+const RETRY: Duration = Duration::from_secs(15);
+/// How often to ask for the battery level while the window is in use. Every question
+/// restarts the keyboard's sleep timer.
+const REFRESH: Duration = Duration::from_mins(1);
 
 /// The parts of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,11 +72,35 @@ struct App {
     board: board::Board,
     service: service::Service,
     screen: ScreenState,
-    /// How the keyboard is connected, and its battery.
-    connection: String,
+    keyboard: Keyboard,
     work: Option<Work>,
+    /// An install is done, and the screen has yet to leave update mode.
+    leaving: bool,
+    /// A newer version is installed than the one that is running.
+    outdated: bool,
     /// The last result, and whether it is a problem.
     notice: Option<(String, bool)>,
+}
+
+/// What is known about the keyboard, and when it was asked.
+struct Keyboard {
+    connection: Connection,
+    /// It is in wired mode.
+    wired: bool,
+    /// It is being asked at the moment.
+    checking: bool,
+    checked: Instant,
+    /// How it was connected when it was asked.
+    asked: Option<(ScreenState, bool)>,
+    /// The app's window is the one in use.
+    focused: bool,
+}
+
+/// How the keyboard is connected.
+#[derive(Debug, Clone)]
+struct Connection {
+    text: String,
+    answered: bool,
 }
 
 /// Something that is running. There is only one at a time.
@@ -84,11 +114,37 @@ struct Work {
     sends: Option<Box<Profile>>,
     /// Everything has to be loaded again afterwards.
     reloads: bool,
+    /// The screen has to leave update mode afterwards.
+    leaves: bool,
+}
+
+impl Connection {
+    fn find() -> Self {
+        let result = match Cable::open() {
+            Ok(_) => Ok("Wired mode".into()),
+            Err(_) => match Dongle::open().and_then(|dongle| dongle.battery()) {
+                Ok(battery) => Ok(format!("2.4G, battery {battery}%")),
+                Err(LinkError::Asleep) => Err("Not answering on 2.4G. Press a key to wake it".into()),
+                Err(LinkError::NotFound(_)) => Err("No keyboard found".into()),
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        let answered = result.is_ok();
+        Self { text: result.unwrap_or_else(|problem| problem), answered }
+    }
 }
 
 impl Work {
     const fn new(title: &'static str, locked: bool) -> Self {
-        Self { title, note: String::new(), progress: None, locked, sends: None, reloads: false }
+        Self {
+            title,
+            note: String::new(),
+            progress: None,
+            locked,
+            sends: None,
+            reloads: false,
+            leaves: false,
+        }
     }
 }
 
@@ -98,8 +154,11 @@ enum Message {
     Go(Section),
     Mode(theme::Mode),
     Look,
+    /// The screen's state, and whether the keyboard is in wired mode.
+    Seen(ScreenState, bool),
+    Focused(bool),
     Check,
-    Checked(String, bool),
+    Checked(Connection, bool),
     Loaded(Catalog),
     Drawn(draw::Reply),
     Pages(pages::Message),
@@ -118,14 +177,14 @@ impl App {
         let pages = pages::Editor::new(Layout::load(&Layout::path()?)?)?;
         let (draw, drawn) = draw::start();
         let mut app = Self::with(pages, board::Board::load()?, service::Service::load()?, draw);
-        app.screen = screen_state();
+        (app.screen, app.keyboard.wired) = (screen_state(), is_wired());
         app.draw_pages();
         app.refresh_icons();
         let tasks = Task::batch([
             Task::stream(drawn).map(Message::Drawn),
             board::quick(Catalog::load).map(Message::Loaded),
             iced::system::theme().map(Message::Mode),
-            check(),
+            app.check(),
         ]);
         Ok((app, tasks))
     }
@@ -147,8 +206,17 @@ impl App {
             board,
             service,
             screen: ScreenState::Absent,
-            connection: "Looking for the keyboard…".into(),
+            keyboard: Keyboard {
+                connection: Connection { text: "Looking for the keyboard…".into(), answered: true },
+                wired: false,
+                checking: false,
+                checked: Instant::now(),
+                asked: None,
+                focused: true,
+            },
             work: None,
+            leaving: false,
+            outdated: false,
             notice: None,
         }
     }
@@ -159,18 +227,23 @@ impl App {
             Message::Go(section) => (self.section, self.notice) = (section, None),
             Message::Mode(mode) => self.mode = mode,
             Message::Look => {
-                let screen = screen_state();
-                if screen != self.screen {
-                    self.screen = screen;
-                    // The keyboard may have changed its connection.
-                    if self.work.is_none() && screen != ScreenState::Updating {
-                        return check();
-                    }
+                self.outdated = self.outdated || is_replaced(std::env::current_exe().ok().as_deref());
+                return self.update(Message::Seen(screen_state(), is_wired()));
+            }
+            Message::Seen(screen, wired) => {
+                (self.screen, self.keyboard.wired) = (screen, wired);
+                if screen == ScreenState::Normal && std::mem::take(&mut self.leaving) {
+                    self.tell("The screen is back, with your new pages.");
+                }
+                if self.is_check_due() {
+                    return self.check();
                 }
             }
-            Message::Check => return check(),
+            Message::Focused(focused) => self.keyboard.focused = focused,
+            Message::Check => return self.check(),
             Message::Checked(connection, active) => {
-                (self.connection, self.service.active) = (connection, Some(active));
+                (self.keyboard.connection, self.service.active) = (connection, Some(active));
+                (self.keyboard.checking, self.keyboard.checked) = (false, Instant::now());
             }
             Message::Loaded(catalog) => {
                 self.catalog = catalog;
@@ -199,6 +272,25 @@ impl App {
         Task::none()
     }
 
+    /// Whether what is known about the keyboard is too old.
+    fn is_check_due(&self) -> bool {
+        let Keyboard { connection: Connection { answered, .. }, focused, .. } = self.keyboard;
+        let wait = if answered { REFRESH } else { RETRY };
+        self.keyboard.asked != Some((self.screen, self.keyboard.wired))
+            || ((focused || !answered) && self.keyboard.checked.elapsed() >= wait)
+    }
+
+    /// Asks the keyboard how it is connected, unless something else needs it.
+    fn check(&mut self) -> Task<Message> {
+        if self.keyboard.checking || self.work.is_some() || self.screen == ScreenState::Updating {
+            return Task::none();
+        }
+        self.keyboard.checking = true;
+        self.keyboard.asked = Some((self.screen, self.keyboard.wired));
+        board::quick(|| (Connection::find(), service::is_active()))
+            .map(|(connection, active)| Message::Checked(connection, active))
+    }
+
     fn hear(&mut self, news: News) -> Task<Message> {
         match (news, &mut self.work) {
             (News::Event(Event::Note(note)), Some(work)) => (work.note, work.progress) = (note, None),
@@ -212,7 +304,8 @@ impl App {
                     Ok(text) => (text, false),
                     Err(problem) => (problem, true),
                 });
-                if let Some(Work { sends, reloads, .. }) = work.filter(|_| done) {
+                if let Some(Work { sends, reloads, leaves, .. }) = work.filter(|_| done) {
+                    self.leaving = leaves;
                     if let Some(profile) = sends {
                         self.board.saved = *profile;
                     }
@@ -290,8 +383,13 @@ impl App {
             ScreenState::Updating => "Screen in update mode",
         };
         let state = column![
-            text(&self.connection).size(13),
+            text(&self.keyboard.connection.text).size(13),
             text(screen).size(13).style(style::muted),
+            self.outdated.then(|| {
+                text("A newer version is installed. Close this window and open the app again.")
+                    .size(13)
+                    .style(style::accent)
+            }),
             style::press("Check again", Message::Check)
         ]
         .spacing(8);
@@ -370,6 +468,11 @@ impl App {
             }),
             iced::system::theme_changes().map(Message::Mode),
             window::close_requests().map(Message::Close),
+            window::events().map(|(_, event)| match event {
+                window::Event::Focused => Message::Focused(true),
+                window::Event::Unfocused => Message::Focused(false),
+                _ => Message::Ignore,
+            }),
         ])
     }
 
@@ -378,22 +481,9 @@ impl App {
     }
 }
 
-/// Asks the keyboard how it is connected. This wakes it, so it only happens when
-/// there is a reason.
-fn check() -> Task<Message> {
-    board::quick(|| {
-        let connection = match Cable::open() {
-            Ok(_) => "Wired mode".into(),
-            Err(_) => match Dongle::open().and_then(|dongle| dongle.battery()) {
-                Ok(battery) => format!("2.4G, battery {battery}%"),
-                Err(LinkError::Asleep) => "Not answering on 2.4G. Press a key to wake it".into(),
-                Err(LinkError::NotFound(_)) => "No keyboard found".into(),
-                Err(e) => e.to_string(),
-            },
-        };
-        (connection, service::is_active())
-    })
-    .map(|(connection, active)| Message::Checked(connection, active))
+/// Whether this program's file was replaced. Linux then marks the path of the old one.
+fn is_replaced(program: Option<&Path>) -> bool {
+    program.is_some_and(|path| path.to_string_lossy().ends_with(" (deleted)"))
 }
 
 fn main() -> Result<()> {
@@ -492,6 +582,68 @@ mod tests {
     }
 
     #[test]
+    fn after_an_install_the_app_waits_for_the_screen() {
+        let (mut app, _asked) = app();
+        app.screen = ScreenState::Updating;
+        app.work = Some(Work { leaves: true, ..Work::new("Installing the pages", true) });
+        _ = app.update(Message::Work(News::Done(Ok(aulal99::pages::LEAVE.into()))));
+        assert!(window(&app).find(aulal99::pages::LEAVE).is_ok());
+        for screen in [ScreenState::Updating, ScreenState::Absent] {
+            _ = app.update(Message::Seen(screen, true));
+            assert!(app.leaving);
+        }
+        _ = app.update(Message::Seen(ScreenState::Normal, true));
+        assert!(window(&app).find("The screen is back, with your new pages.").is_ok());
+        assert!(!app.leaving);
+    }
+
+    #[test]
+    fn the_connection_is_checked_until_the_keyboard_answers() {
+        let (mut app, _asked) = app();
+        let ago = |time| Instant::now().checked_sub(time).unwrap();
+        let answer =
+            |text: &str, answered| Message::Checked(Connection { text: text.into(), answered }, true);
+        let seen = Message::Seen(ScreenState::Absent, false);
+        _ = app.update(seen.clone());
+        assert!(app.keyboard.checking, "nobody has asked yet");
+        _ = app.update(answer("Not answering", false));
+        assert!(window(&app).find("Not answering").is_ok());
+        assert!(!app.is_check_due(), "it was asked a moment ago");
+        app.keyboard.checked = ago(RETRY);
+        _ = app.update(Message::Focused(false));
+        _ = app.update(seen.clone());
+        assert!(app.keyboard.checking, "even while another window is in use");
+
+        _ = app.update(answer("2.4G, battery 90%", true));
+        assert!(window(&app).find("Not answering").is_err());
+        assert!(window(&app).find("2.4G, battery 90%").is_ok());
+        app.keyboard.checked = ago(REFRESH);
+        assert!(!app.is_check_due(), "this would keep the keyboard awake for nobody");
+        _ = app.update(Message::Focused(true));
+        assert!(app.is_check_due());
+
+        // A change while it is being asked counts too.
+        _ = app.update(seen);
+        _ = app.update(Message::Seen(ScreenState::Normal, true));
+        _ = app.update(answer("2.4G, battery 90%", true));
+        assert!(app.is_check_due(), "it is wired now");
+        app.work = Some(Work::new("Installing the pages", true));
+        _ = app.check();
+        assert!(!app.keyboard.checking, "nothing may disturb an install");
+    }
+
+    #[test]
+    fn an_old_window_says_so() {
+        assert!(is_replaced(Some(Path::new("/x/aulal99-app (deleted)"))));
+        assert!(!is_replaced(std::env::current_exe().ok().as_deref()));
+        let (mut app, _asked) = app();
+        let text = "A newer version is installed. Close this window and open the app again.";
+        assert!(window(&app).find(text).is_err());
+        app.outdated = true;
+        assert!(window(&app).find(text).is_ok());
+    }
+
+    #[test]
     fn changes_to_the_keys_wait_until_they_are_sent() {
         let (mut app, _asked) = app();
         click(&mut app, "Lighting").unwrap();
@@ -539,7 +691,7 @@ mod tests {
         let (mut app, asked) = app();
         let painter = Painter::new();
         app.catalog = Catalog::load();
-        app.connection = "2.4G, battery 100%".into();
+        app.keyboard.connection.text = "2.4G, battery 100%".into();
         app.service.active = Some(true);
         let save = |app: &mut App, name: &str| {
             for request in asked.try_iter() {

@@ -12,12 +12,15 @@ use crate::ReplyError;
 pub const PAGE: u16 = 0x7000;
 /// The screen's brightness.
 pub const BRIGHTNESS: u16 = 0x7001;
-/// How far the screen has started. It plays its start animation once while this is
-/// [`NOT_STARTED`], and then sets it to [`HAS_STARTED`].
-pub const STARTED: u16 = 0;
-/// The first value of [`STARTED`]. The page file sets it.
+/// Plays AULA's start animation: once while this is [`NOT_STARTED`], its first value.
+/// Then it becomes [`HAS_STARTED`].
+pub const ANIMATION: u16 = 0;
+/// The same for our own start page. AULA's pages do not use this variable, so there it
+/// stays 0.
+pub const STARTED: u16 = 0x0AE0;
+/// The start is not over yet.
 pub const NOT_STARTED: u16 = 11;
-/// The value of [`STARTED`] after the start.
+/// The start is over.
 pub const HAS_STARTED: u16 = 100;
 
 /// Bytes before the body.

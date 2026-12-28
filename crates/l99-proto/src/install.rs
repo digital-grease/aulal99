@@ -7,8 +7,10 @@
 //!
 //! Update mode starts with Fn+X, 0, 6 on the keyboard. It has commands that
 //! replace the screen's own program too. None of them can be built here: the
-//! only things this module can do are identify the screen, write pages, read
-//! back checksums and restart.
+//! only things this module can do are identify the screen, write pages, and
+//! read back checksums. The command that restarts only the screen is left out
+//! as well, because the keyboard would go on ignoring it. Fn+X, 0, 6 ends
+//! update mode for both.
 //!
 //! The format is ported from l99-control-center and l99-controller-rs, whose
 //! authors each captured AULA's tool and installed pages on an L99.
@@ -110,7 +112,7 @@ pub fn chip(reply: &[u8]) -> Result<Chip, ReplyError> {
     }
 }
 
-/// Selects how the 128 MB chip is addressed. It lasts until the restart.
+/// Selects how the 128 MB chip is addressed. It lasts until the screen starts again.
 #[must_use]
 pub fn select_addressing() -> Request {
     padded(&[0x6F, 0x02])
@@ -122,15 +124,6 @@ pub fn select_addressing() -> Request {
 pub fn check_addressing(reply: &[u8]) -> Result<(), ReplyError> {
     let reply = sized(reply)?;
     if reply[0] == 0x7F { Ok(()) } else { Err(unexpected(reply, 8)) }
-}
-
-/// Leaves update mode. There is no reply, because the screen restarts.
-#[must_use]
-pub fn restart() -> Request {
-    let mut request = padded(&[0x4F, 0x00, 0x80, 0x00, 0x08]);
-    let crc = crc32(0, &request[..12]).to_le_bytes();
-    request[12..16].copy_from_slice(&crc);
-    request
 }
 
 /// A complete file with all of the screen's pages, in whole blocks.
@@ -364,7 +357,6 @@ mod tests {
         assert_eq!(select_addressing(), bytes("6f02"));
         assert!(check_addressing(&bytes::<REPLY_LEN>("7f")).is_ok());
         assert!(check_addressing(&bytes::<REPLY_LEN>("7e")).is_err());
-        assert_eq!(restart(), bytes("4f0080000800000000000000353a1777"));
         let pages = Pages { data: vec![0; 127_599_044], crc: 0x4DEE_F87B };
         assert_eq!(pages.ask_checksums(), bytes("6e00000000c4019b077bf8ee4dbd4876a6"));
         assert_eq!(pages.chunks(), 62_305);

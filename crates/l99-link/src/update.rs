@@ -27,7 +27,9 @@ const WRITE_WAIT: Duration = Duration::from_secs(2);
 /// AULA's tool sends a write up to three times too.
 const WRITES: usize = 3;
 
-/// The touchscreen after Fn+X, 0, 6. It shows no pages until it is restarted.
+/// The touchscreen after Fn+X, 0, 6. It shows no pages until it is restarted, best with
+/// the same keys. They also end the keyboard's side of update mode, in which it sends
+/// nothing to the screen and ignores its taps.
 pub struct UpdateMode {
     port: TTYPort,
     nonce: u32,
@@ -182,19 +184,6 @@ impl UpdateMode {
         }
     }
 
-    /// Leaves update mode. The screen starts as usual after a few seconds.
-    ///
-    /// # Errors
-    ///
-    /// Fails when the screen is gone.
-    pub fn restart(mut self) -> Result<(), LinkError> {
-        // The screen ignores this from a program that has not greeted it.
-        self.greet(Greeting::Hello)?;
-        sleep(GAP);
-        self.port.write_all(&install::restart())?;
-        Ok(self.port.flush()?)
-    }
-
     fn greet(&mut self, greeting: Greeting) -> Result<[u8; 4], LinkError> {
         let what = "greeting the screen";
         self.nonce = self.nonce.wrapping_add(1);
@@ -246,8 +235,6 @@ mod tests {
     /// starts one, and stores it once it is complete.
     struct Fake {
         port: TTYPort,
-        /// Its other end, so that closing that does not cut off the last command.
-        _open: TTYPort,
         faults: Faults,
         memory: Vec<u8>,
         block: Vec<u8>,
@@ -270,7 +257,7 @@ mod tests {
     }
 
     impl Fake {
-        /// Works until the restart.
+        /// Works until nobody is connected anymore.
         fn run(mut self) -> Self {
             loop {
                 let mut head = [0; 8];
@@ -289,7 +276,6 @@ mod tests {
                     0x6F => self.reply(&[0x7F]),
                     0x6C => self.write(&packet),
                     0x6E => self.read_back(word(&packet[5..9])),
-                    0x4F => return self,
                     other => panic!("unexpected command {other:#x}"),
                 }
             }
@@ -370,9 +356,8 @@ mod tests {
         theirs.set_timeout(Duration::from_secs(20)).unwrap();
         ours.set_timeout(REPLY_WAIT).unwrap();
         let memory = vec![0xAA; BLOCK * blocks];
-        let open = ours.try_clone_native().unwrap();
         let (block, commands) = (Vec::new(), Vec::new());
-        let fake = Fake { port: theirs, _open: open, faults, memory, block, writes: 0, commands };
+        let fake = Fake { port: theirs, faults, memory, block, writes: 0, commands };
         let lock = File::open("/dev/null").unwrap();
         (UpdateMode { port: ours, nonce: 7, _lock: lock }, std::thread::spawn(|| fake.run()))
     }
@@ -394,7 +379,7 @@ mod tests {
         let identity = screen.identify().unwrap();
         let blocks: Vec<_> = (0..pages.len() / BLOCK).collect();
         let result = screen.install(&identity, pages, &blocks, |step| progress.push(step));
-        screen.restart().unwrap();
+        drop(screen);
         Outcome { result, progress, screen: fake.join().unwrap() }
     }
 
@@ -422,7 +407,7 @@ mod tests {
         assert_eq!(different(&pages, &progress), [0; 0]);
         let mut expected = vec![0x4B, 0x4B, 0x6D, 0x4B, 0x6F];
         expected.extend(vec![0x6C; pages.chunks()]);
-        expected.extend([0x6E, 0x4B, 0x4F]);
+        expected.push(0x6E);
         assert_eq!(screen.commands, expected);
     }
 
@@ -456,7 +441,6 @@ mod tests {
         assert_eq!(progress.last(), Some(&Progress::Repeated(5)));
         let mut expected = vec![0x4B, 0x4B, 0x6D, 0x4B, 0x6F];
         expected.extend(vec![0x6C; 5 + WRITES]);
-        expected.extend([0x4B, 0x4F]);
         assert_eq!(screen.commands, expected);
     }
 
@@ -474,7 +458,7 @@ mod tests {
         let faults = Faults { unknown_chip: true, ..Faults::default() };
         let Outcome { result, progress, screen } = install(faults, &pages());
         assert!(result.unwrap_err().to_string().starts_with("recognising the memory chip"));
-        assert_eq!((progress.len(), screen.commands), (0, vec![0x4B, 0x4B, 0x6D, 0x4B, 0x4F]));
+        assert_eq!((progress.len(), screen.commands), (0, vec![0x4B, 0x4B, 0x6D]));
     }
 
     #[test]
@@ -485,7 +469,7 @@ mod tests {
         screen.checksums(&pages, |_| ()).unwrap();
         let mut progress = Vec::new();
         screen.install(&identity, &pages, &[0, 2], |step| progress.push(step)).unwrap();
-        screen.restart().unwrap();
+        drop(screen);
         let fake = fake.join().unwrap();
         assert_eq!((fake.writes, different(&pages, &progress)), (128, vec![BLOCK]));
         assert!(fake.memory[BLOCK..BLOCK * 2].iter().all(|byte| *byte == 0xAA));
@@ -497,9 +481,9 @@ mod tests {
         let (mut screen, fake) = start(Faults::default(), 5);
         screen.identify().unwrap();
         screen.checksums(&pages(), |_| ()).unwrap();
-        screen.restart().unwrap();
+        drop(screen);
         let fake = fake.join().unwrap();
-        assert_eq!(fake.commands, [0x4B, 0x4B, 0x6D, 0x6F, 0x6E, 0x4B, 0x4F]);
+        assert_eq!(fake.commands, [0x4B, 0x4B, 0x6D, 0x6F, 0x6E]);
         assert!(fake.memory.iter().all(|byte| *byte == 0xAA));
     }
 }

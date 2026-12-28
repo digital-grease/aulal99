@@ -23,6 +23,21 @@ use crate::LinkError;
 
 const CABLE_ID: (u16, u16) = (0x0C45, 0x800A);
 const DONGLE_ID: (u16, u16) = (0x05AC, 0x024F);
+
+/// Whether the keyboard is connected in wired mode. Only looks at the list of USB
+/// devices, so it can be asked often.
+#[must_use]
+pub fn is_wired() -> bool {
+    listed(Path::new("/sys/bus/usb/devices"), CABLE_ID)
+}
+
+fn listed(devices: &Path, (vendor, product): (u16, u16)) -> bool {
+    let id = |device: &Path, file| {
+        fs::read_to_string(device.join(file)).ok().and_then(|text| u16::from_str_radix(text.trim(), 16).ok())
+    };
+    let mut devices = fs::read_dir(devices).into_iter().flatten().flatten().map(|entry| entry.path());
+    devices.any(|device| id(&device, "idVendor") == Some(vendor) && id(&device, "idProduct") == Some(product))
+}
 /// The settings channel's interface on both. The others carry keystrokes.
 const INTERFACE: &str = "03";
 
@@ -425,5 +440,20 @@ mod tests {
         }
         println!("{frames} frames, {missed} unanswered, at most {longest} in a row");
         assert!(frames > 300 && longest < 10);
+    }
+
+    #[test]
+    fn a_wired_keyboard_is_found_in_the_list_of_usb_devices() {
+        let root = std::env::temp_dir().join(format!("aulal99-usb-{}", std::process::id()));
+        for (device, vendor, product) in [("1-1", "05ac", "024f"), ("1-2", "0c45", "800a")] {
+            fs::create_dir_all(root.join(device)).unwrap();
+            fs::write(root.join(device).join("idVendor"), format!("{vendor}\n")).unwrap();
+            fs::write(root.join(device).join("idProduct"), format!("{product}\n")).unwrap();
+        }
+        fs::create_dir_all(root.join("1-2:1.0")).unwrap();
+        let found = [CABLE_ID, DONGLE_ID, (0x0C45, 0x024F)].map(|id| listed(&root, id));
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(found, [true, true, false]);
+        assert!(!listed(&root, CABLE_ID));
     }
 }

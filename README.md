@@ -127,7 +127,8 @@ aulal99 pages install
 - Before installing, plug the cable in, choose wired on the screen under
   Settings > Connection, then hold Fn and press X, 0, 6. The first time takes about
   5 minutes. After that, only what has changed is written, often within a minute.
-  Afterwards switch the keyboard off and on.
+  Afterwards hold Fn and press X, 0, 6 again. That ends update mode and restarts the
+  screen.
 - Pictures that you uploaded with aulal99 are kept. `aulal99 pages install
   --original` brings back AULA's pages without any changes.
 - If the weather is set to degrees Fahrenheit, the Real-time page says so too.

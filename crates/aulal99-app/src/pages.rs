@@ -379,11 +379,11 @@ impl App {
                 return Task::none();
             }
         }
-        self.work = Some(Work::new("Installing the pages", true));
+        self.work = Some(Work { leaves: true, ..Work::new("Installing the pages", true) });
         self.pages.installing = false;
         jobs::run(|report| {
             pages::install(&Source::default(), false, None, report)?;
-            Ok("The pages are installed. Now switch the keyboard off and on once.".into())
+            Ok(format!("The pages are installed. {}", pages::LEAVE))
         })
         .map(Main::Work)
     }
@@ -696,7 +696,7 @@ impl App {
             step("1", "Plug the cable in, and choose wired on the screen under Settings > Connection."),
             step("2", "Hold Fn and press X, 0, 6. The screen then shows \"Bootloader\"."),
             step("3", "Click Install. Only what has changed is written, which usually takes about a minute."),
-            step("4", "Switch the keyboard off and on afterwards."),
+            step("4", "Hold Fn and press X, 0, 6 again. The screen then restarts with the new pages."),
             state.size(14),
             style::press("Install", go).style(style::strong),
             text(

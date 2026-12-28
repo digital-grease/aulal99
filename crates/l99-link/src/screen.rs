@@ -24,8 +24,10 @@ const REPLY_WAIT: Duration = Duration::from_millis(1500);
 const STORE_WAIT: Duration = Duration::from_secs(3);
 /// How long the screen needs to open a page.
 const PAGE_WAIT: Duration = Duration::from_millis(600);
-/// The page on which the screen starts, and the one it should go to.
-const START_PAGE: u16 = 29;
+/// The page on which the screen waits for the keyboard's signal, the one with AULA's start
+/// animation, and the one where it should end.
+const WAITING: u16 = 29;
+const ANIMATION: u16 = 0;
 const HOME: u8 = 1;
 
 /// An open connection to the touchscreen.
@@ -69,8 +71,9 @@ impl Screen {
         }
     }
 
-    /// Opens the Home page if the screen has missed the keyboard's signal to start.
-    /// It then stays dark on its first page. Returns whether that was the case.
+    /// Opens the Home page if the screen did not get there by itself. It stays dark on
+    /// its first page if it missed the keyboard's signal to start, and black on the next
+    /// one if that came twice. Returns whether that was the case.
     ///
     /// Call it once after the screen has started. The two signs that it checks can
     /// also be true later, when that page is open on purpose.
@@ -79,9 +82,16 @@ impl Screen {
     ///
     /// Fails when the screen does not answer, or does not open the page.
     pub fn open_home_if_dark(&mut self) -> Result<bool, LinkError> {
-        if self.read(screen::PAGE, 1)? != [START_PAGE]
-            || self.read(screen::STARTED, 1)? != [screen::NOT_STARTED]
-        {
+        let stuck = match self.read(screen::PAGE, 1)?[..] {
+            [WAITING] => {
+                self.read(screen::ANIMATION, 1)? == [screen::NOT_STARTED]
+                    && self.read(screen::STARTED, 1)? != [screen::HAS_STARTED]
+            }
+            // The animation is long over when this is called.
+            [ANIMATION] => true,
+            _ => false,
+        };
+        if !stuck {
             return Ok(false);
         }
         // Our own pages wait for the first one before they show their buttons.
@@ -89,7 +99,7 @@ impl Screen {
             self.send(&request)?;
             sleep(PAGE_WAIT);
         }
-        if self.read(screen::PAGE, 1)? == [START_PAGE] {
+        if self.read(screen::PAGE, 1)? != [u16::from(HOME)] {
             return Err(LinkError::NoAnswer("opening the Home page".into()));
         }
         Ok(true)
@@ -190,7 +200,7 @@ pub(crate) fn port(updating: bool, timeout: Duration) -> Result<TTYPort, LinkErr
         return Err(LinkError::NotFound(if updating {
             "touchscreen in update mode (it is in normal mode; choose the wired connection, then hold Fn and press X, 0, 6)"
         } else {
-            "touchscreen in normal mode (it is in update mode; switch the keyboard off and on)"
+            "touchscreen in normal mode (it is in update mode; hold Fn and press X, 0, 6 to leave it)"
         }));
     }
     let mut port = serialport::new(path.to_string_lossy(), BAUD).timeout(timeout).open_native()?;
@@ -252,7 +262,7 @@ fn find(class: &Path) -> Option<(PathBuf, bool)> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -267,45 +277,61 @@ mod tests {
         assert_eq!(asked[..10], asked[10..]);
     }
 
-    /// Answers like a screen, until nobody asks anymore. Returns its page and variable 0.
-    fn pretend(mut port: TTYPort, mut page: u8, mut started: u8, obeys: bool) -> (u8, u8) {
+    /// Answers like a screen, until nobody asks anymore. Returns its page and variables.
+    fn pretend(mut port: TTYPort, mut page: u8, mut values: [u8; 2], obeys: bool) -> (u8, [u8; 2]) {
         let mut request = [0; 10];
         while port.read_exact(&mut request).is_ok() {
+            let value = match (request[4], request[5]) {
+                (0x70, 0) => &mut page,
+                (0, 0) => &mut values[0],
+                (0x0A, 0xE0) => &mut values[1],
+                other => panic!("nobody should ask for {other:x?}"),
+            };
             if request[3] == 0x10 {
                 assert!([screen::mark_as_started(), screen::open_page(HOME)].contains(&request.to_vec()));
-                if obeys {
-                    *(if request[4] == 0x70 { &mut page } else { &mut started }) = request[7];
-                }
+                *value = if obeys { request[7] } else { *value };
                 continue;
             }
-            let value = if request[4] == 0x70 { page } else { started };
             let mut body = request[3..8].to_vec();
-            body.extend([0, value]);
+            body.extend([0, *value]);
             let crc = body.iter().fold(0xFFFF_u16, |crc, byte| {
                 (0..8)
                     .fold(crc ^ u16::from(*byte), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xA001 } else { c >> 1 })
             });
             port.write_all(&[&[0x5A, 0xA5, 9], body.as_slice(), &crc.to_le_bytes()].concat()).unwrap();
         }
-        (page, started)
+        (page, values)
     }
 
     #[test]
     fn only_a_screen_that_did_not_start_is_sent_home() {
-        let mut results = Vec::new();
-        for (page, started, obeys) in [(29, 11, true), (29, 100, true), (24, 11, true), (29, 11, false)] {
-            let (mut theirs, mut ours) = TTYPort::pair().unwrap();
-            theirs.set_timeout(Duration::from_secs(2)).unwrap();
-            ours.set_timeout(Duration::from_secs(2)).unwrap();
-            let screen = std::thread::spawn(move || pretend(theirs, page, started, obeys));
-            let mut link = Screen(ours);
-            let result = link.open_home_if_dark().ok();
-            drop(link);
-            results.push((result, screen.join().unwrap()));
+        let cases = [
+            // AULA's pages, and ours, without the keyboard's signal.
+            ((29, [11, 0], true), (Some(true), (1, [11, 100]))),
+            ((29, [11, 11], true), (Some(true), (1, [11, 100]))),
+            // The signal came twice.
+            ((0, [100, 100], true), (Some(true), (1, [100, 100]))),
+            // Our page was opened on purpose.
+            ((29, [11, 100], true), (Some(false), (29, [11, 100]))),
+            ((29, [100, 0], true), (Some(false), (29, [100, 0]))),
+            ((24, [11, 100], true), (Some(false), (24, [11, 100]))),
+            ((29, [11, 11], false), (None, (29, [11, 11]))),
+        ];
+        let threads = cases.map(|((page, values, obeys), expected)| {
+            std::thread::spawn(move || {
+                let (mut theirs, mut ours) = TTYPort::pair().unwrap();
+                theirs.set_timeout(Duration::from_secs(2)).unwrap();
+                ours.set_timeout(Duration::from_secs(2)).unwrap();
+                let screen = std::thread::spawn(move || pretend(theirs, page, values, obeys));
+                let mut link = Screen(ours);
+                let result = link.open_home_if_dark().ok();
+                drop(link);
+                assert_eq!((result, screen.join().unwrap()), expected);
+            })
+        });
+        for thread in threads {
+            thread.join().unwrap();
         }
-        let expected =
-            [(Some(true), (1, 100)), (Some(false), (29, 100)), (Some(false), (24, 11)), (None, (29, 11))];
-        assert_eq!(results, expected);
     }
 
     #[test]

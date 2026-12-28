@@ -17,7 +17,7 @@ use std::iter::once;
 use std::ops::Range;
 
 use crate::lt;
-use crate::screen::{HAS_STARTED, STARTED};
+use crate::screen::{self, HAS_STARTED, NOT_STARTED, PAGE, STARTED};
 use crate::upload::{HEIGHT, PIXELS, Upload, WIDTH};
 
 /// Pages in the file. The number is fixed.
@@ -50,12 +50,16 @@ const PAGE_TABLE: (usize, usize) = (0x2_1DD0, 8);
 const BACKGROUND_TABLE: (usize, usize) = (0x5C_008E, 32);
 const ICON_TABLE: (usize, usize) = (0x62_2A84, 48);
 const ICONS: usize = 569;
+/// The variables' values when the screen starts, two bytes each.
+const VARIABLES: usize = 0x1_1DD0;
 /// AULA's page with the start animation. It plays once while variable 0 is 11, sets
 /// it to 100 and opens the Home page.
 const START: usize = 0;
 const ANIMATION: u16 = 5;
 /// Where an animation's record has the time between two pictures, in 10 ms.
 const INTERVAL: usize = 5 + 18;
+/// Where it has up to 8 variables to set at the end, each with its value.
+const WRITES: usize = 5 + 21;
 const ENTRY: usize = 12;
 /// Where the header says how far the pages and their pictures reach.
 const END: usize = 0x174;
@@ -685,9 +689,24 @@ impl<'a> Resource<'a> {
         self.add_icon(LATE_PICTURE, art)?;
         let picture = u16::try_from(LATE_PICTURE).map_err(|_| ResourceError::Record)?;
         let displays = self.view().displays(START).ok_or(ResourceError::NotFactory)?;
+        let before = displays.iter().take_while(|display| display.kind != ANIMATION);
+        let offset: usize = before.map(|display| display.whole.len()).sum();
         let animation = displays.iter().find(|display| display.kind == ANIMATION);
         let mut list = animation.ok_or(ResourceError::NotFactory)?.whole.to_vec();
-        // The signal normally comes much sooner. 76 pictures take 3.8 seconds.
+        let goes_home = [PAGE, 1, NOTHING, NOTHING, NOTHING, NOTHING].map(u16::to_le_bytes).concat();
+        if list.get(WRITES..WRITES + goes_home.len()) != Some(&goes_home) {
+            return Err(ResourceError::NotFactory);
+        }
+        // AULA's animation also marks the start as over. And it gets ready to play again,
+        // because the keyboard's signal can come late or twice. It opens this page, which
+        // would otherwise stay open, black.
+        let at = self.view().long(page_entry(START)).ok_or(ResourceError::NotFactory)? + offset + WRITES;
+        let writes = [STARTED, HAS_STARTED, screen::ANIMATION, NOT_STARTED, PAGE, 1];
+        self.put(at, &writes.map(u16::to_le_bytes).concat())?;
+        self.put(VARIABLES + usize::from(STARTED) * 2, &NOT_STARTED.to_be_bytes())?;
+        // Ours has a variable of its own. The signal normally comes much sooner. 76 pictures
+        // take 3.8 seconds.
+        list.get_mut(5..7).ok_or(ResourceError::Record)?.copy_from_slice(&STARTED.to_le_bytes());
         *list.get_mut(INTERVAL).ok_or(ResourceError::Record)? = 5;
         list.extend([3, 0, 0xFF, 0xFF, 14]);
         for word in [STARTED, 0, 0, picture, NOTHING, HAS_STARTED, HAS_STARTED] {
@@ -871,11 +890,17 @@ mod tests {
         assert_eq!(view.draw(OURS).unwrap().pixels[0], BLUE);
         let shown = view.lists(OURS).unwrap().0;
         let mut slower = START_ANIMATION;
-        slower[23] = 5;
+        (slower[5], slower[6], slower[23]) = (0xE0, 0x0A, 5);
         assert_eq!(shown[..58], slower);
-        assert_eq!(shown[58..77], [3, 0, 255, 255, 14, 0, 0, 0, 0, 0, 0, 243, 1, 255, 255, 100, 0, 100, 0]);
+        assert_eq!(
+            shown[58..77],
+            [3, 0, 255, 255, 14, 0xE0, 10, 0, 0, 0, 0, 243, 1, 255, 255, 100, 0, 100, 0]
+        );
         assert_eq!(shown[77..], NUMPAD_LIST[1]);
-        assert_eq!(view.lists(START).unwrap().0, START_ANIMATION);
+        let aulas = view.lists(START).unwrap().0;
+        assert_eq!((&aulas[..26], &aulas[38..]), (&START_ANIMATION[..26], &START_ANIMATION[38..]));
+        assert_eq!(aulas[26..38], [0xE0, 10, 100, 0, 0, 0, 11, 0, 0, 0x70, 1, 0]);
+        assert_eq!(built[0x1_1DD0 + 0x15C0..][..2], [0, 11]);
     }
 
     #[test]

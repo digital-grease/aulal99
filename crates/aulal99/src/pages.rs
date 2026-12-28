@@ -25,9 +25,10 @@ const FACTORY: &str = "4cb3fa5c77eea973a2b62ca61873f071692694f4c9a1832507fe2c8c9
 const AGAIN: &str = "The screen's pages may be incomplete, and it stays in update mode. Run the same command \
     again. If it does not answer, switch the keyboard off and on, hold Fn, press X, 0, 6, and then run it";
 
-/// After update mode the keyboard ignores taps on its screen until then.
-const SWITCH: &str = "The screen is restarting. Now switch the keyboard off and on, because until then it \
-    ignores taps on the screen's Numpad.";
+/// How to leave update mode. The same keys end it, for the screen and the keyboard. If
+/// only the screen restarted, the keyboard would go on ignoring it.
+pub const LEAVE: &str = "Now hold Fn and press X, 0, 6 once more. The screen then restarts and works as usual. \
+    Switching the keyboard off and on does the same.";
 
 /// Which pages to work with.
 #[derive(Debug, Clone, Default, clap::Args)]
@@ -134,15 +135,13 @@ pub fn check(source: &Source, log: Option<&Path>) -> Result<()> {
         screen.checksums(&pages, |report| reports.push(report))?;
         Ok(identity)
     });
-    let restarted = screen.restart();
 
     if let Some(log) = log {
         std::fs::write(log, format!("{:x?}\n{}", result.as_ref().ok(), describe(&reports, &[])))?;
     }
     say!("{}", introduce(&result?));
     say!("{}", Verdict::new(&pages, &reports));
-    restarted.context("the check is done, but the screen did not restart. Switch the keyboard off and on")?;
-    say!("Nothing was changed. {SWITCH}");
+    say!("Nothing was changed. {LEAVE}");
     Ok(())
 }
 
@@ -166,8 +165,7 @@ pub fn install(
     let identity = screen.identify().context("nothing was changed")?;
     report(Event::Note(introduce(&identity)));
     if identity.chip.is_none() {
-        screen.restart()?;
-        bail!("nobody has installed pages on this memory chip yet, so nothing was changed");
+        bail!("nobody has installed pages on this memory chip yet, so nothing was changed. {LEAVE}");
     }
     let mut job = Job { screen, identity, pages, text: format!("{identity:x?}\n"), report };
     let result = job.run(everything);
@@ -177,11 +175,7 @@ pub fn install(
         (job.report)(Event::note(format!("Could not save the log: {e}")));
     }
     result?;
-    let Job { screen, report, .. } = job;
-    screen
-        .restart()
-        .context("the pages are installed, but the screen did not restart. Switch the keyboard off and on")?;
-    report(Event::note(SWITCH));
+    (job.report)(Event::note(LEAVE));
     Ok(())
 }
 
@@ -309,6 +303,10 @@ impl<'a> Watch<'a> {
             }
             Progress::Repeated(index) => self.repeated.push(index),
             Progress::Read(report) => {
+                if self.reports.is_empty() {
+                    let blocks = self.blocks;
+                    (self.report)(Event::note(format!("Checking all {blocks} blocks. Leave the cable in.")));
+                }
                 self.reports.push(report);
                 let done = self.reports.len().min(self.blocks);
                 (self.report)(Event::Progress { what: "Checking", done, total: self.blocks });
@@ -404,6 +402,25 @@ mod tests {
         assert_eq!(Verdict::new(&pages, &bad), Verdict::Different(vec![BLOCK]));
         assert_eq!(Verdict::new(&pages, &bad).to_string(), "1 different blocks, at 0x20000");
         assert_eq!(Verdict::new(&pages, &[]), Verdict::Unfinished(0));
+    }
+
+    #[test]
+    fn an_install_says_when_it_starts_to_check() {
+        let mut events = Vec::new();
+        let mut report = |event| events.push(event);
+        let mut watch = Watch::new(974, 128, &mut report);
+        let read = Report::Progress { position: BLOCK, crc: 1 };
+        for step in [Progress::Written(128), Progress::Read(read), Progress::Read(read)] {
+            watch.step(step);
+        }
+        let progress = |what, done, total| Event::Progress { what, done, total };
+        let expected = [
+            progress("Writing", 128, 128),
+            Event::note("Checking all 974 blocks. Leave the cable in."),
+            progress("Checking", 1, 974),
+            progress("Checking", 2, 974),
+        ];
+        assert_eq!(events, expected);
     }
 
     #[test]

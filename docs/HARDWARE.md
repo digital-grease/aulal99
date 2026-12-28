@@ -34,8 +34,6 @@ Tested on one L99 with keyboard firmware 1.06, on 2026-12-25.
   - Command `61` did nothing over USB. Opening page 1 did, and turned the light on.
   - In the emulator, any touch that opens another page helps as well, such as a
     swipe on one of our pages. Page 29 of AULA's file has nothing to touch.
-  - If the signal `61` comes after variable 0 is 100, the emulator stays on page 0. A
-    tap there opens the Home page.
 - **Not tested:** key locks (they share the response time packet), and most
   lighting effects.
 - The same profile sent over the dongle and over the cable leaves the same
@@ -140,12 +138,19 @@ checksum for every block. gregbrunk found on another L99 that:
 - **Writing only some blocks works too.** On 2026-12-27 aulal99 compared the
   checksums, wrote the 20 blocks that differed and read everything back. All 974
   matched. It took 54 seconds in all, 23 of them for comparing.
-- The usual Linux serial driver works. The screen restarts by itself after the
+- The usual Linux serial driver works. The screen alone restarts by itself after the
   command for it.
 - The keyboard keeps typing while its screen is in update mode.
-- After the screen has restarted, the keyboard ignores taps on the Numpad page
-  until it is switched off and on: the page works, but no key arrives over USB.
-  AULA's instructions ask for this restart too.
+- **Update mode has two sides.** If the computer restarts only the screen, the
+  keyboard goes on ignoring its taps until it is switched off and on. The reason is in
+  keyboard firmware 1.06, at `0x35F6`: Fn+X, 0, 6 sets a flag, and while it is set the
+  main loop neither listens to the screen nor sends it anything. The same keys again
+  clear the flag, restart the screen in its usual mode and send it the start signal.
+  Both only work in wired mode. Tested on 2026-12-27: after the keys were pressed
+  twice, taps worked at once. So aulal99 no longer restarts the screen itself, and asks
+  for the keys instead.
+- In that state the screen started by itself after an install, without the keyboard's
+  signal. What makes it do so is unknown.
 - AULA's own screen reset program works as a way back from a Windows 11 virtual
   machine (QEMU, screen passed through as a USB device). Checked on 2026-12-26 up
   to the Start button, which turned active within 10 seconds. It was not pressed.
@@ -173,10 +178,18 @@ is also the place in the screen's memory.
   variable 0 is 11, its first value. Then it sets variable 0 to 100 and opens page 1,
   because such a record can write up to 8 values, also the page number.
 - So page 29 can plan for its use during the start. Its buttons are a picture that is
-  shown only while variable 0 is 100. It also plays the start animation, slower, and
+  shown only once the start is over. It also plays the start animation, slower, and
   so goes to the Home page after about 4 seconds if the keyboard's signal does not
-  come. On the L99 the buttons no longer flash up. Going Home without the signal was
-  seen in the emulator only.
+  come. On the L99 the buttons no longer flash up.
+- **The start can come late.** After an install on 2026-12-27 the screen restarted
+  and ended on page 0, black but lit. It seems that our page had gone Home by itself
+  before something opened page 0, whose animation was already over. In the emulator, a
+  late signal does exactly that, and a second one does it to AULA's own pages too. A
+  tap on page 0 opens the Home page.
+- Our start therefore uses a variable of its own, `0x0AE0`, which nothing else in
+  AULA's file mentions. And AULA's animation sets variable 0 back to 11 at the end, so
+  that it can play again. In the emulator the screen now always ends on the Home page:
+  with the signal early, late, twice or never.
 - A black picture on top of page 29, shown until the keyboard sets variable 8, was
   not enough: on the L99 the buttons still flashed up before the Home page.
 - A button's picture for the pressed state stays after the touch unless there is one
