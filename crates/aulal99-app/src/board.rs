@@ -175,6 +175,16 @@ impl Board {
         Part::ALL.into_iter().filter(changed).collect()
     }
 
+    /// Whether there are changes that the keyboard does not have, or a macro that is not
+    /// kept yet.
+    pub fn has_edits(&self) -> bool {
+        let draft = &self.draft;
+        let old =
+            draft.old.as_ref().and_then(|name| Some((name, self.profile.macros.get(name)?.to_string())));
+        let kept = old.as_ref().map_or(("", ""), |(name, text)| (name.as_str(), text.as_str()));
+        !self.unsent().is_empty() || (draft.name.as_str(), draft.text.as_str()) != kept
+    }
+
     fn light(&mut self) -> &mut Light {
         self.profile.lighting.get_or_insert_with(|| Light::new(Effect::CUSTOM))
     }
@@ -408,13 +418,15 @@ impl App {
             Some(button.on_press(Message::Effect(effect)).into())
         });
         let effects = style::labelled("Effect", row(effects).spacing(6).wrap());
-        let shown = light.cloned().unwrap_or_else(|| Light::new(Effect::CUSTOM));
-        let values = row![
-            style::labelled("Brightness", style::steps(0..=5, shown.brightness, Message::Brightness)),
-            style::labelled("Speed", style::steps(0..=5, shown.speed, Message::Speed)),
-            style::labelled("Direction", style::steps(0..=3, shown.direction, Message::Direction))
-        ]
-        .spacing(24);
+        // There is nothing to adjust before an effect is chosen.
+        let values = light.map(|shown| {
+            row![
+                style::labelled("Brightness", style::steps(0..=5, shown.brightness, Message::Brightness)),
+                style::labelled("Speed", style::steps(0..=5, shown.speed, Message::Speed)),
+                style::labelled("Direction", style::steps(0..=3, shown.direction, Message::Direction))
+            ]
+            .spacing(24)
+        });
         let details: Element<'_, Message> = match light {
             None => text(
                 "The keyboard keeps the effect that is chosen on its own screen, until you pick one here.",

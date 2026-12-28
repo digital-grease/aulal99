@@ -14,10 +14,12 @@ use anyhow::{Context, Result, bail};
 use l99_proto::music::{self, COLORS};
 use serde::{Deserialize, Serialize};
 
-/// The whole file. Everything is off until it is set.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// The whole file. Weather, music and buttons are off until they are set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Show an icon with the battery level in the system tray.
+    pub tray: bool,
     pub live: Live,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weather: Option<Weather>,
@@ -25,6 +27,12 @@ pub struct Config {
     pub music: Option<Music>,
     /// Actions for the keys on the screen's numpad.
     pub buttons: BTreeMap<Button, Task>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { tray: true, live: Live::default(), weather: None, music: None, buttons: BTreeMap::new() }
+    }
 }
 
 /// Load, weather and time for the screen's Real-time page.
@@ -252,7 +260,7 @@ mod tests {
                     [buttons]\n7 = \"run:konsole --new-tab\"\nplus = \"open:https://example.com/a:b\"\n\
                     enter = \"kde:kwin/Window Close\"\n";
         let config: Config = toml::from_str(text).unwrap();
-        assert!(config.live.enabled);
+        assert!(config.live.enabled && config.tray);
         assert_eq!(config.music.unwrap().lights(), music::Lights::Down(COLORS[7]));
         assert_eq!(config.buttons[&"+".parse().unwrap()], Task::Open("https://example.com/a:b".into()));
         assert_eq!(toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(), config);

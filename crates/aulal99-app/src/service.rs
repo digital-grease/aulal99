@@ -25,6 +25,7 @@ pub struct Service {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Tray(bool),
     Live(bool),
     Place(String),
     Find,
@@ -68,6 +69,7 @@ impl App {
         let old = service.config.clone();
         let config = &mut service.config;
         match message {
+            Message::Tray(on) => config.tray = on,
             Message::Live(on) => config.live.enabled = on,
             Message::Place(place) => service.place = place,
             Message::Find => {
@@ -173,6 +175,7 @@ impl App {
         });
         let content = column![
             row![text("Background service").size(18), state.spacing(10).align_y(Center)].spacing(16).align_y(Center),
+            style::switch("Show the battery level in the system tray", config.tray, Message::Tray),
             style::switch("Show load, clock and weather on the Real-time page", config.live.enabled, Message::Live),
             style::labelled(
                 "Weather for",

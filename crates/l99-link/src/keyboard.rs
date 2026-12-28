@@ -125,6 +125,15 @@ impl Keyboard {
         Ok(keyboard)
     }
 
+    /// The battery level that [`Keyboard::open`] found. In wired mode there is none.
+    #[must_use]
+    pub const fn battery(&self) -> Option<u8> {
+        match self {
+            Self::Cable(_) => None,
+            Self::Dongle(dongle) => dongle.battery.get(),
+        }
+    }
+
     /// Like [`Keyboard::open`], but over the dongle the keyboard may still be
     /// asleep or switched off.
     ///
@@ -296,7 +305,11 @@ impl Cable {
 }
 
 /// The 2.4G dongle.
-pub struct Dongle(Channel);
+pub struct Dongle {
+    channel: Channel,
+    /// The battery level when it was last read.
+    battery: Cell<Option<u8>>,
+}
 
 impl Dongle {
     /// Opens the dongle. The keyboard itself may still be asleep, switched
@@ -306,7 +319,8 @@ impl Dongle {
     ///
     /// Fails when it is not plugged in, or access is denied.
     pub fn open() -> Result<Self, LinkError> {
-        open(DONGLE_ID, "2.4G dongle").map(Self)
+        let channel = open(DONGLE_ID, "2.4G dongle")?;
+        Ok(Self { channel, battery: Cell::new(None) })
     }
 
     /// Reads the keyboard's battery percentage.
@@ -319,8 +333,10 @@ impl Dongle {
         self.send(&dongle::hello())?;
         let query = dongle::battery_query();
         let reply = self.send_until_echoed(&query)?.ok_or(LinkError::Asleep)?;
-        dongle::battery_percent(&reply)
-            .map_err(|reason| LinkError::Reply { what: "battery query".into(), reason })
+        let percent = dongle::battery_percent(&reply)
+            .map_err(|reason| LinkError::Reply { what: "battery query".into(), reason })?;
+        self.battery.set(Some(percent));
+        Ok(percent)
     }
 
     fn write_all(&self, what: &'static str, packets: &[Packet]) -> Result<(), LinkError> {
@@ -338,7 +354,7 @@ impl Dongle {
         let mut answered = false;
         let mut buffer = [0; PACKET_LEN + 1];
         loop {
-            let read = self.0.device.read_timeout(&mut buffer, 0)?;
+            let read = self.channel.device.read_timeout(&mut buffer, 0)?;
             if read == 0 {
                 break;
             }
@@ -346,7 +362,7 @@ impl Dongle {
         }
         buffer = [0; PACKET_LEN + 1];
         buffer[1..].copy_from_slice(packet);
-        self.0.device.write(&buffer)?;
+        self.channel.device.write(&buffer)?;
         Ok(answered)
     }
 
@@ -365,15 +381,15 @@ impl Dongle {
     /// comes.
     fn send(&self, packet: &Packet) -> Result<Option<Packet>, LinkError> {
         let mut buffer = [0; PACKET_LEN + 1];
-        while self.0.device.read_timeout(&mut buffer, 0)? > 0 {}
+        while self.channel.device.read_timeout(&mut buffer, 0)? > 0 {}
         buffer = [0; PACKET_LEN + 1];
         buffer[1..].copy_from_slice(packet);
-        self.0.device.write(&buffer)?;
+        self.channel.device.write(&buffer)?;
         sleep(DONGLE_GAP);
 
         let deadline = Instant::now() + DONGLE_WAIT;
         while Instant::now() < deadline {
-            let read = self.0.device.read_timeout(&mut buffer, 50)?;
+            let read = self.channel.device.read_timeout(&mut buffer, 50)?;
             if read > 0 && dongle::echoes(packet, &buffer[..read]).unwrap_or(false) {
                 let mut reply = [0; PACKET_LEN];
                 reply.copy_from_slice(&buffer[..PACKET_LEN]);

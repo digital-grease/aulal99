@@ -10,6 +10,7 @@ mod numlock;
 mod presence;
 mod sound;
 mod start;
+mod tray;
 pub mod weather;
 
 use std::collections::VecDeque;
@@ -65,12 +66,25 @@ struct Shared {
     /// Our own page for the screen, if there is one.
     layout: Mutex<Option<Layout>>,
     weather: Mutex<weather::Now>,
+    /// The keyboard's battery level, and when it was read.
+    battery: Mutex<Option<(u8, Instant)>>,
+    /// The keyboard did not answer the last time.
+    silent: AtomicBool,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
     /// Until then, the keyboard is following music.
     music_until: Mutex<Option<Instant>>,
     /// Updates to send between two frames of music, which hides them best.
     queued: Mutex<VecDeque<Stats>>,
+}
+
+impl Shared {
+    /// Notes the battery level if this keyboard has just told it.
+    fn learn_battery(&self, keyboard: &Keyboard) {
+        if let Some(percent) = keyboard.battery() {
+            *lock(&self.battery) = Some((percent, Instant::now()));
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -92,7 +106,7 @@ pub fn run() -> Result<()> {
     // Actions run on their own thread, so that a slow one cannot delay the next
     // tap, and because they use the desktop connection's runtime themselves.
     let (send, taps) = mpsc::channel();
-    let [for_page, for_actions, for_weather, for_presence, for_music] =
+    let [for_page, for_actions, for_weather, for_presence, for_music, for_tray] =
         std::array::from_fn(|_| Arc::clone(&shared));
     let send_too = send.clone();
     let helpers = [
@@ -102,6 +116,7 @@ pub fn run() -> Result<()> {
         thread::spawn(move || watch_weather(&for_weather)),
         thread::spawn(move || watch_presence(&for_presence.away)),
         thread::spawn(move || follow_music(&for_music)),
+        thread::spawn(move || tray::show(&for_tray)),
     ];
     say!("Running. Settings: {}", path.display());
 
@@ -415,6 +430,7 @@ impl LiveFeed {
         let wait = match self.send(shared) {
             Ok(sent) => {
                 self.silent &= !sent;
+                shared.silent.store(self.silent, Ordering::Relaxed);
                 if sent && self.problem.take().is_some() {
                     say!("The keyboard is back");
                 }
@@ -427,6 +443,7 @@ impl LiveFeed {
             Err(e) => {
                 let asleep = matches!(e.downcast_ref(), Some(LinkError::Asleep));
                 self.silent |= asleep;
+                shared.silent.store(self.silent, Ordering::Relaxed);
                 let problem =
                     if asleep { "The keyboard is asleep or off".to_owned() } else { format!("{e:#}") };
                 if self.problem.as_ref() != Some(&problem) {
@@ -442,6 +459,7 @@ impl LiveFeed {
     /// Returns whether there was a reason to send anything.
     fn send(&mut self, shared: &Shared) -> Result<bool> {
         let Some(keyboard) = reach(shared)? else { return Ok(false) };
+        shared.learn_battery(&keyboard);
         let nudge = self.nudge_due.is_none_or(|due| Instant::now() >= due);
         for (index, stats) in self.measure(shared, nudge).into_iter().enumerate() {
             if index > 0 {

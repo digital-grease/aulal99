@@ -11,6 +11,7 @@ mod keyboard;
 mod pages;
 mod pictures;
 mod service;
+mod single;
 mod style;
 
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use aulal99::Event;
 use aulal99::layout::Layout;
+use futures_util::{Stream, StreamExt as _, stream};
 use iced::widget::image::Handle;
 use iced::widget::{button, column, container, progress_bar, row, space, text};
 use iced::{Center, Element, Fill, Size, Subscription, Task, Theme, theme, window};
@@ -169,11 +171,14 @@ enum Message {
     Work(News),
     Dismiss,
     Close(window::Id),
+    /// Another window wants to take the place of this one.
+    MakeWay(single::Question),
+    Leave,
 }
 
 impl App {
     /// Loads everything from disk.
-    fn new() -> Result<(Self, Task<Message>)> {
+    fn new(others: impl Stream<Item = single::Question> + Send + 'static) -> Result<(Self, Task<Message>)> {
         let pages = pages::Editor::new(Layout::load(&Layout::path()?)?)?;
         let (draw, drawn) = draw::start();
         let mut app = Self::with(pages, board::Board::load()?, service::Service::load()?, draw);
@@ -185,6 +190,7 @@ impl App {
             board::quick(Catalog::load).map(Message::Loaded),
             iced::system::theme().map(Message::Mode),
             app.check(),
+            Task::stream(others).map(Message::MakeWay),
         ]);
         Ok((app, tasks))
     }
@@ -261,6 +267,20 @@ impl App {
             Message::FactoryChosen(Some(file)) => return self.keep_factory(file.path().to_owned()),
             Message::Work(news) => return self.hear(news),
             Message::Dismiss => self.notice = None,
+            Message::MakeWay(question) => {
+                let stays = self.is_busy();
+                question.answer(!stays);
+                if stays {
+                    self.tell("You opened the app again. This window stays, because it has unsaved changes.");
+                    let attention = Some(window::UserAttention::Informational);
+                    return window::latest()
+                        .and_then(move |window| window::request_user_attention(window, attention));
+                }
+                // The answer has to get out first.
+                return board::quick(|| std::thread::sleep(Duration::from_millis(200)))
+                    .map(|()| Message::Leave);
+            }
+            Message::Leave => return iced::exit(),
             Message::Close(window) => {
                 if self.work.as_ref().is_some_and(|work| work.locked) {
                     self.complain("An install cannot be stopped halfway. Please wait until it is done.");
@@ -289,6 +309,11 @@ impl App {
         self.keyboard.asked = Some((self.screen, self.keyboard.wired));
         board::quick(|| (Connection::find(), service::is_active()))
             .map(|(connection, active)| Message::Checked(connection, active))
+    }
+
+    /// Whether something would be lost if this window closed now.
+    fn is_busy(&self) -> bool {
+        self.work.is_some() || self.pages.has_edits() || self.board.has_edits()
     }
 
     fn hear(&mut self, news: News) -> Task<Message> {
@@ -487,11 +512,19 @@ fn is_replaced(program: Option<&Path>) -> bool {
 }
 
 fn main() -> Result<()> {
+    let (_place, others) = match single::enter() {
+        single::Entry::Alone(connection, others) => (Some(connection), Some(others)),
+        single::Entry::Unknown => (None, None),
+        single::Entry::Occupied => {
+            println!("The app is open already, with unsaved changes.");
+            return Ok(());
+        }
+    };
     // Problems with files are easier to read here than in a window.
-    let first = App::new()?;
-    let first = std::cell::RefCell::new(Some(first));
-    let boot = move || first.borrow_mut().take().map_or_else(|| App::new().map_err(|e| e.to_string()), Ok);
-    let boot = move || boot().unwrap_or_else(|_| std::process::exit(1));
+    let others = stream::iter(others).flatten();
+    let first = std::cell::RefCell::new(Some(App::new(others)?));
+    // It is only called once.
+    let boot = move || first.borrow_mut().take().unwrap_or_else(|| std::process::exit(1));
     let window = window::Settings {
         size: Size::new(1240.0, 820.0),
         min_size: Some(Size::new(1100.0, 700.0)),
@@ -630,6 +663,33 @@ mod tests {
         app.work = Some(Work::new("Installing the pages", true));
         _ = app.check();
         assert!(!app.keyboard.checking, "nothing may disturb an install");
+    }
+
+    #[test]
+    fn only_a_window_without_changes_makes_way() {
+        let (mut app, _asked) = app();
+        let ask = |app: &mut App| {
+            let (question, mut answer) = single::Question::new();
+            _ = app.update(Message::MakeWay(question));
+            answer.try_recv().unwrap()
+        };
+        assert_eq!(ask(&mut app), Some(true));
+        click(&mut app, "Add button").unwrap();
+        assert_eq!(ask(&mut app), Some(false));
+        assert!(app.notice.is_some());
+        click(&mut app, "Discard").unwrap();
+        assert_eq!(ask(&mut app), Some(true));
+        app.work = Some(Work::new("Installing the pages", true));
+        assert_eq!(ask(&mut app), Some(false));
+    }
+
+    #[test]
+    fn lighting_can_only_be_adjusted_once_there_is_an_effect() {
+        let (mut app, _asked) = app();
+        click(&mut app, "Lighting").unwrap();
+        assert!(window(&app).find("Brightness").is_err());
+        click(&mut app, "Breath").unwrap();
+        assert!(window(&app).find("Brightness").is_ok());
     }
 
     #[test]

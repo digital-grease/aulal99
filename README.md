@@ -35,6 +35,8 @@ Then "AULA L99" is in the application menu. `aulal99-app` starts it too.
 - **Pictures:** choose one, look at the preview, and store it on the screen.
 - **Lighting, Keys, Macros and Settings:** changes are collected until you click
   Send to keyboard. They are kept in the same files that the commands below use.
+- There is only one window. If you open the app again, the old window closes, unless
+  it has changes that are not saved or sent.
 
 
 ## Use
@@ -103,6 +105,9 @@ aulal99 music up --colors rainbow
   all. It needs PipeWire. The sound is measured in memory and never stored.
   During music, the Real-time page is updated only every 30 seconds. The usual
   lighting returns about 6 seconds after the music ends.
+- An icon in the system tray tells the battery level and opens the app. At 20% and at
+  10% a notification reminds you to charge. `tray = false` in the settings hides the
+  icon, and so does the app. The warnings stay.
 - Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
 
 ## Your own pages of buttons

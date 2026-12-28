@@ -168,7 +168,7 @@ pub fn perform(task: &Task) -> Result<()> {
 }
 
 /// Starts a program that outlives this service.
-fn launch(command: &[&str]) -> Result<()> {
+pub fn launch(command: &[&str]) -> Result<()> {
     let status = Command::new("systemd-run")
         // The command may only start another program and end, such as xdg-open.
         .args(["--user", "--collect", "--quiet", "--property=ExitType=cgroup", "--"])

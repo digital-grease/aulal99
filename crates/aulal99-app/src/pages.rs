@@ -138,6 +138,14 @@ impl Editor {
         self.saved.as_ref() != Some(&self.layout)
     }
 
+    /// Whether there is work that is not saved. The untouched example does not count.
+    pub fn has_edits(&self) -> bool {
+        match &self.saved {
+            Some(saved) => *saved != self.layout,
+            None => Layout::example().ok().as_ref() != Some(&self.layout),
+        }
+    }
+
     fn button(&self) -> Option<&PageButton> {
         let (page, index) = self.selected?;
         self.layout.pages.get(page)?.buttons.get(index)
