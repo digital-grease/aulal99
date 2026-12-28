@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use l99_proto::screen::{self, HEADER_LEN};
@@ -21,6 +22,11 @@ const BAUD: u32 = 115_200;
 const REPLY_WAIT: Duration = Duration::from_millis(1500);
 /// Storing something can take longer than answering a read.
 const STORE_WAIT: Duration = Duration::from_secs(3);
+/// How long the screen needs to open a page.
+const PAGE_WAIT: Duration = Duration::from_millis(600);
+/// The page on which the screen starts, and the one it should go to.
+const START_PAGE: u16 = 29;
+const HOME: u8 = 1;
 
 /// An open connection to the touchscreen.
 pub struct Screen(TTYPort);
@@ -61,6 +67,32 @@ impl Screen {
             }
             other => other,
         }
+    }
+
+    /// Opens the Home page if the screen has missed the keyboard's signal to start.
+    /// It then stays dark on its first page. Returns whether that was the case.
+    ///
+    /// Call it once after the screen has started. The two signs that it checks can
+    /// also be true later, when that page is open on purpose.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen does not answer, or does not open the page.
+    pub fn open_home_if_dark(&mut self) -> Result<bool, LinkError> {
+        if self.read(screen::PAGE, 1)? != [START_PAGE]
+            || self.read(screen::STARTED, 1)? != [screen::NOT_STARTED]
+        {
+            return Ok(false);
+        }
+        // Our own pages wait for the first one before they show their buttons.
+        for request in [screen::mark_as_started(), screen::open_page(HOME)] {
+            self.send(&request)?;
+            sleep(PAGE_WAIT);
+        }
+        if self.read(screen::PAGE, 1)? == [START_PAGE] {
+            return Err(LinkError::NoAnswer("opening the Home page".into()));
+        }
+        Ok(true)
     }
 
     /// Stores a picture or animation, replacing what is in its slot. Calls
@@ -169,11 +201,26 @@ pub(crate) fn port(updating: bool, timeout: Duration) -> Result<TTYPort, LinkErr
     Ok(port)
 }
 
+/// Tells one connection of the screen's cable from the next. It is new whenever
+/// the screen starts, and there is none while the cable is out.
+#[must_use]
+pub fn screen_connection() -> Option<String> {
+    let (node, _) = find(Path::new("/sys/class/tty"))?;
+    let interface =
+        fs::canonicalize(Path::new("/sys/class/tty").join(node.file_name()?).join("device")).ok()?;
+    fs::read_to_string(interface.parent()?.join("devnum")).ok()
+}
+
 /// Finds the screen's device node by the USB ID of the device behind it, and
 /// whether the screen is in update mode. Its product name is then USB-VCOM.
 fn find(class: &Path) -> Option<(PathBuf, bool)> {
     let id = |dir: &Path, file| fs::read_to_string(dir.join(file)).ok();
-    fs::read_dir(class).ok()?.flatten().find_map(|tty| {
+    let mut ports = fs::read_dir(class).ok()?.flatten();
+    ports.find_map(|tty| {
+        // There are dozens of others, and the service looks every second.
+        if !tty.file_name().to_string_lossy().starts_with("ttyACM") {
+            return None;
+        }
         let interface = fs::canonicalize(tty.path().join("device")).ok()?;
         let device = interface.parent()?;
         let found = (id(device, "idVendor")?, id(device, "idProduct")?);
@@ -197,6 +244,47 @@ mod tests {
         let mut asked = [0; 20];
         theirs.read_exact(&mut asked).unwrap();
         assert_eq!(asked[..10], asked[10..]);
+    }
+
+    /// Answers like a screen, until nobody asks anymore. Returns its page and variable 0.
+    fn pretend(mut port: TTYPort, mut page: u8, mut started: u8, obeys: bool) -> (u8, u8) {
+        let mut request = [0; 10];
+        while port.read_exact(&mut request).is_ok() {
+            if request[3] == 0x10 {
+                assert!([screen::mark_as_started(), screen::open_page(HOME)].contains(&request.to_vec()));
+                if obeys {
+                    *(if request[4] == 0x70 { &mut page } else { &mut started }) = request[7];
+                }
+                continue;
+            }
+            let value = if request[4] == 0x70 { page } else { started };
+            let mut body = request[3..8].to_vec();
+            body.extend([0, value]);
+            let crc = body.iter().fold(0xFFFF_u16, |crc, byte| {
+                (0..8)
+                    .fold(crc ^ u16::from(*byte), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xA001 } else { c >> 1 })
+            });
+            port.write_all(&[&[0x5A, 0xA5, 9], body.as_slice(), &crc.to_le_bytes()].concat()).unwrap();
+        }
+        (page, started)
+    }
+
+    #[test]
+    fn only_a_screen_that_did_not_start_is_sent_home() {
+        let mut results = Vec::new();
+        for (page, started, obeys) in [(29, 11, true), (29, 100, true), (24, 11, true), (29, 11, false)] {
+            let (mut theirs, mut ours) = TTYPort::pair().unwrap();
+            theirs.set_timeout(Duration::from_secs(2)).unwrap();
+            ours.set_timeout(Duration::from_secs(2)).unwrap();
+            let screen = std::thread::spawn(move || pretend(theirs, page, started, obeys));
+            let mut link = Screen(ours);
+            let result = link.open_home_if_dark().ok();
+            drop(link);
+            results.push((result, screen.join().unwrap()));
+        }
+        let expected =
+            [(Some(true), (1, 100)), (Some(false), (29, 100)), (Some(false), (24, 11)), (None, (29, 11))];
+        assert_eq!(results, expected);
     }
 
     #[test]

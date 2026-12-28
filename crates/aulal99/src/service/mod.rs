@@ -6,26 +6,33 @@
 mod buttons;
 pub mod config;
 mod live;
+mod numlock;
 mod presence;
 mod sound;
+mod start;
 pub mod weather;
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, bail, ensure};
-use l99_link::{Cable, Keyboard, LinkError};
+use l99_link::{Cable, Keyboard, LinkError, Screen, screen_connection};
 use l99_proto::change::{Change, Stats};
 use l99_proto::music::{BANDS, Frame, Lights};
 
 use crate::edit;
-use config::{Button, Config, Music};
+use crate::layout::Layout;
+use buttons::Tap;
+use config::{Config, Music};
 use sound::{Bars, Sound};
 
 const TICK: Duration = Duration::from_millis(250);
+/// How often to look whether the screen is still there.
+const SCREEN_CHECK: Duration = Duration::from_secs(1);
 /// How long to leave a keyboard alone that did not answer.
 const RETRY: Duration = Duration::from_secs(15);
 /// How often the weather is sent again as if it had changed.
@@ -55,6 +62,8 @@ const WEATHER_RETRY: Duration = Duration::from_mins(1);
 #[derive(Default)]
 struct Shared {
     config: Mutex<Config>,
+    /// Our own page for the screen, if there is one.
+    layout: Mutex<Option<Layout>>,
     weather: Mutex<weather::Now>,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
@@ -71,9 +80,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Runs until it is told to stop.
 pub fn run() -> Result<()> {
-    let path = Config::path()?;
+    let (path, page) = (Config::path()?, Layout::path()?);
     let shared = Arc::new(Shared::default());
     *lock(&shared.config) = Config::load(&path)?;
+    *lock(&shared.layout) = Layout::load(&page)?;
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
@@ -82,9 +92,12 @@ pub fn run() -> Result<()> {
     // Actions run on their own thread, so that a slow one cannot delay the next
     // tap, and because they use the desktop connection's runtime themselves.
     let (send, taps) = mpsc::channel();
-    let [for_actions, for_weather, for_presence, for_music] = std::array::from_fn(|_| Arc::clone(&shared));
+    let [for_page, for_actions, for_weather, for_presence, for_music] =
+        std::array::from_fn(|_| Arc::clone(&shared));
+    let send_too = send.clone();
     let helpers = [
-        thread::spawn(move || listen_for_taps(&send)),
+        thread::spawn(move || listen_for_taps(&Tap::numpad(), &send)),
+        thread::spawn(move || listen_for_page(&for_page, &send_too)),
         thread::spawn(move || perform_taps(&for_actions, &taps)),
         thread::spawn(move || watch_weather(&for_weather)),
         thread::spawn(move || watch_presence(&for_presence.away)),
@@ -93,28 +106,99 @@ pub fn run() -> Result<()> {
     say!("Running. Settings: {}", path.display());
 
     let mut live = LiveFeed::default();
-    let modified = || path.metadata().and_then(|m| m.modified()).ok();
-    let mut seen: Option<SystemTime> = modified();
+    let mut screen = ScreenWatch::default();
+    let modified = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let mut seen: [Option<SystemTime>; 2] = [modified(&path), modified(&page)];
     while !stop.load(Ordering::Relaxed) {
-        if modified() != seen {
-            seen = modified();
-            match Config::load(&path) {
-                Ok(config) => *lock(&shared.config) = config,
+        let now = [modified(&path), modified(&page)];
+        if now != seen {
+            seen = now;
+            match Config::load(&path).and_then(|config| Ok((config, Layout::load(&page)?))) {
+                Ok((config, layout)) => (*lock(&shared.config), *lock(&shared.layout)) = (config, layout),
                 Err(e) => eprintln!("Keeping the old settings: {e:#}"),
             }
         }
         // None of them ends by itself. Failing makes systemd start us again.
         ensure!(!helpers.iter().any(thread::JoinHandle::is_finished), "part of the service stopped");
         live.update(&shared);
+        screen.update(&shared, live.silent);
         sleep(TICK);
     }
     zbus::block_on(buttons::release())
 }
 
-fn listen_for_taps(taps: &mpsc::Sender<Button>) {
+/// Helps a screen that stays dark after sleep. Also turns Num Lock on when the
+/// screen turns off, because only our own pages need it off.
+#[derive(Default)]
+struct ScreenWatch {
+    starts: start::Starts,
+    watch: numlock::Watch,
+    due: Option<Instant>,
+    /// Since when nobody uses the computer, and when the keyboard sleeps.
+    unused: Option<(Instant, Option<Duration>)>,
+}
+
+impl ScreenWatch {
+    fn update(&mut self, shared: &Shared, silent: bool) {
+        if self.due.is_some_and(|due| Instant::now() < due) {
+            return;
+        }
+        self.due = Some(Instant::now() + SCREEN_CHECK);
+        let cable = screen_connection();
+        let opened_home = self.starts.look_now(cable.as_deref(), Instant::now()) && open_home_if_dark();
+        if lock(&shared.layout).is_none() {
+            return;
+        }
+        self.unused = if shared.away.load(Ordering::Relaxed) {
+            self.unused.or_else(|| Some((Instant::now(), edit::sleeps_after())))
+        } else {
+            None
+        };
+        let now = numlock::Moment {
+            cable,
+            silent,
+            unused: self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY),
+            sleeps_after: self.unused.and_then(|(_, after)| after),
+        };
+        // The Home page needs Num Lock on, however the screen got there.
+        if self.watch.turned_off(now) || opened_home {
+            match numlock::turn_on() {
+                Ok(true) => say!("The keyboard's screen started anew, so Num Lock is on again"),
+                Ok(false) => {}
+                Err(e) => eprintln!("Cannot keep Num Lock in step with the screen: {e:#}"),
+            }
+        }
+    }
+}
+
+/// Returns whether the screen was dark and shows its Home page now.
+fn open_home_if_dark() -> bool {
+    match Screen::open().and_then(|mut screen| screen.open_home_if_dark()) {
+        Ok(true) => {
+            say!("The keyboard's screen had stayed dark after its start. Opened its Home page");
+            true
+        }
+        // It is gone again, or in update mode.
+        Ok(false) | Err(LinkError::NotFound(_)) => false,
+        Err(e) => {
+            eprintln!("Cannot tell whether the keyboard's screen has started: {e}");
+            false
+        }
+    }
+}
+
+/// Leaves the page's keys alone until there is a page.
+fn listen_for_page(shared: &Shared, taps: &mpsc::Sender<Tap>) {
+    while lock(&shared.layout).is_none() {
+        sleep(RETRY);
+    }
+    listen_for_taps(&Tap::page(), taps);
+}
+
+fn listen_for_taps(which: &[Tap], taps: &mpsc::Sender<Tap>) {
     loop {
         // Sending fails only while the whole service is stopping.
-        let result = zbus::block_on(buttons::listen(|button| _ = taps.send(button)));
+        let result = zbus::block_on(buttons::listen(which, |tap| _ = taps.send(tap)));
         if let Err(e) = result {
             eprintln!("Screen buttons are not available: {e:#}");
         }
@@ -122,16 +206,22 @@ fn listen_for_taps(taps: &mpsc::Sender<Button>) {
     }
 }
 
-fn perform_taps(shared: &Shared, taps: &mpsc::Receiver<Button>) {
-    for button in taps {
-        let task = lock(&shared.config).buttons.get(&button).cloned();
+fn perform_taps(shared: &Shared, taps: &mpsc::Receiver<Tap>) {
+    for tap in taps {
+        let task = match tap {
+            Tap::Numpad(button) => lock(&shared.config).buttons.get(&button).cloned(),
+            Tap::Page(index) => lock(&shared.layout)
+                .as_ref()
+                .and_then(|layout| layout.buttons().nth(index))
+                .and_then(|button| button.action.clone()),
+        };
         let Some(task) = task else {
-            say!("Button {button} has no action");
+            say!("{tap} has no action");
             continue;
         };
-        say!("Button {button}: {task}");
+        say!("{tap}: {task}");
         if let Err(e) = buttons::perform(&task) {
-            eprintln!("Button {button}: {e:#}");
+            eprintln!("{tap}: {e:#}");
         }
     }
 }
@@ -304,6 +394,8 @@ struct LiveFeed {
     nudge_due: Option<Instant>,
     /// The last problem, so that it is reported once and not every time.
     problem: Option<String>,
+    /// The keyboard did not answer the last time.
+    silent: bool,
     paused: bool,
 }
 
@@ -322,6 +414,7 @@ impl LiveFeed {
         }
         let wait = match self.send(shared) {
             Ok(sent) => {
+                self.silent &= !sent;
                 if sent && self.problem.take().is_some() {
                     say!("The keyboard is back");
                 }
@@ -333,6 +426,7 @@ impl LiveFeed {
             }
             Err(e) => {
                 let asleep = matches!(e.downcast_ref(), Some(LinkError::Asleep));
+                self.silent |= asleep;
                 let problem =
                     if asleep { "The keyboard is asleep or off".to_owned() } else { format!("{e:#}") };
                 if self.problem.as_ref() != Some(&problem) {

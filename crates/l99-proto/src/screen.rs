@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 digitalgrease
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Serial frames that read the touchscreen's variables.
+//! Serial frames that read the touchscreen's variables, and one that opens a page.
 //!
 //! A frame is `5A A5 <length> <body> <CRC-16/MODBUS, low byte first>`, where
 //! the length covers the body and the CRC. Variables are 16-bit words.
@@ -12,17 +12,45 @@ use crate::ReplyError;
 pub const PAGE: u16 = 0x7000;
 /// The screen's brightness.
 pub const BRIGHTNESS: u16 = 0x7001;
+/// How far the screen has started. It plays its start animation once while this is
+/// [`NOT_STARTED`], and then sets it to [`HAS_STARTED`].
+pub const STARTED: u16 = 0;
+/// The first value of [`STARTED`]. The page file sets it.
+pub const NOT_STARTED: u16 = 11;
+/// The value of [`STARTED`] after the start.
+pub const HAS_STARTED: u16 = 100;
 
 /// Bytes before the body.
 pub const HEADER_LEN: usize = 3;
 
 const SYNC: [u8; 2] = [0x5A, 0xA5];
 const READ: u8 = 0x03;
+const WRITE: u8 = 0x10;
 
 /// A request for `count` words starting at `address`.
 #[must_use]
 pub fn read_request(address: u16, count: u8) -> Vec<u8> {
     frame(&read_body(address, count))
+}
+
+/// Opens a page, which also turns the backlight on. The screen does not reply, and
+/// it stores nothing.
+#[must_use]
+pub fn open_page(page: u8) -> Vec<u8> {
+    write_request(PAGE, page.into())
+}
+
+/// Tells the screen's pages that the start is over. The screen does not reply, and it
+/// stores nothing.
+#[must_use]
+pub fn mark_as_started() -> Vec<u8> {
+    write_request(STARTED, HAS_STARTED)
+}
+
+/// Not public, because some variables change how the screen works.
+fn write_request(address: u16, value: u16) -> Vec<u8> {
+    let ([a, b], [c, d]) = (address.to_be_bytes(), value.to_be_bytes());
+    frame(&[WRITE, a, b, c, d])
 }
 
 /// How many bytes follow a frame's header, or `None` if this is not a header.
@@ -158,6 +186,11 @@ mod tests {
         assert_eq!(read_request(PAGE, 1), REQUEST);
         assert_eq!(body_len([REPLY[0], REPLY[1], REPLY[2]]), Some(9));
         assert_eq!(read_reply(PAGE, 1, &REPLY[HEADER_LEN..]), Ok(Some(vec![1])));
+    }
+
+    #[test]
+    fn opening_home_is_the_frame_that_woke_a_real_screen() {
+        assert_eq!(open_page(1), [0x5A, 0xA5, 0x07, 0x10, 0x70, 0x00, 0x00, 0x01, 0x3E, 0xC3]);
     }
 
     #[test]

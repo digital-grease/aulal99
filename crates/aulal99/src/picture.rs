@@ -4,8 +4,8 @@
 //! Converts pictures and animations for the touchscreen, and uploads them.
 
 use std::fs::File;
-use std::io::{BufWriter, Cursor};
-use std::path::Path;
+use std::io::{BufWriter, Cursor, ErrorKind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -46,8 +46,42 @@ pub fn upload(slot: Slot, file: &Path, whole: bool, preview: Option<&Path>) -> R
     // restarts the sleep timer. If nobody answers, the keyboard is on Bluetooth.
     _ = Keyboard::open();
     send(&mut screen, &upload)?;
+    // Installing pages replaces it otherwise.
+    keep(&upload).context("it is stored on the screen, but not kept for the next install of pages")?;
     say!("Stored. If its page still shows the old picture, leave the page and open it again.");
     Ok(())
+}
+
+fn kept_file(slot: Slot) -> Result<PathBuf> {
+    let name = match slot {
+        Slot::Background => "background.bin",
+        Slot::Photo => "photo.bin",
+        Slot::Animation => "animation.bin",
+    };
+    Ok(crate::edit::data_dir()?.join("uploads").join(name))
+}
+
+fn keep(upload: &Upload) -> Result<()> {
+    let file = kept_file(upload.slot())?;
+    std::fs::create_dir_all(file.parent().context("no data folder")?)?;
+    Ok(std::fs::write(file, upload.data())?)
+}
+
+/// What was last uploaded to each place.
+pub fn kept() -> Result<Vec<Upload>> {
+    let mut uploads = Vec::new();
+    for slot in [Slot::Background, Slot::Photo, Slot::Animation] {
+        let file = kept_file(slot)?;
+        match std::fs::read(&file) {
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            other => {
+                let data = other.with_context(|| format!("reading {}", file.display()))?;
+                uploads
+                    .push(Upload::converted(slot, data).with_context(|| format!("in {}", file.display()))?);
+            }
+        }
+    }
+    Ok(uploads)
 }
 
 fn send(screen: &mut Screen, upload: &Upload) -> Result<()> {

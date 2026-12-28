@@ -53,7 +53,7 @@ pub enum Slot {
 }
 
 impl Slot {
-    const fn base(self) -> u32 {
+    pub(crate) const fn base(self) -> u32 {
         match self {
             Self::Background => 0x0418_0000,
             Self::Photo => 0x041E_0000,
@@ -172,6 +172,18 @@ impl Upload {
             }
         };
         if good { Ok(Self { slot, data }) } else { Err(UploadError::Format) }
+    }
+
+    /// The place it is for.
+    #[must_use]
+    pub const fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// The bytes in the screen's own format, which [`Self::converted`] accepts.
+    #[must_use]
+    pub fn data(&self) -> &[u8] {
+        &self.data
     }
 
     /// Number of bytes to send.

@@ -12,7 +12,9 @@ macro_rules! say {
 }
 
 mod backup;
+mod design;
 mod edit;
+mod layout;
 mod pages;
 mod percent;
 mod picture;
@@ -129,8 +131,8 @@ enum Command {
     },
     /// Work with all of the touchscreen's pages, in its update mode.
     ///
-    /// To start update mode, plug the cable in, choose wired on the screen under
-    /// Settings > Connection, then hold Fn and press X, 0, 6.
+    /// Installing and checking need update mode: plug the cable in, choose wired on
+    /// the screen under Settings > Connection, then hold Fn and press X, 0, 6.
     #[command(subcommand)]
     Pages(PageCommand),
     /// Run in the background: screen buttons, clock, load, weather and music.
@@ -147,23 +149,35 @@ enum Command {
 
 #[derive(Subcommand)]
 enum PageCommand {
-    /// Compare the screen's pages with a file. Changes nothing.
-    Check {
-        /// A complete file with the screen's pages.
-        file: PathBuf,
+    /// Write an example page of buttons to start from.
+    New,
+    /// Save a picture of how the pages will look. Sends nothing.
+    Preview {
+        /// Where to save it, as PNG.
+        picture: PathBuf,
+        #[command(flatten)]
+        source: pages::Source,
+    },
+    /// Install your pages of buttons.
+    ///
+    /// All of the screen's pages are replaced by AULA's own ones plus yours, but only
+    /// what is different is written. Writing everything takes about 5 minutes.
+    /// Pictures that you uploaded with aulal99 are kept. If an install fails, the
+    /// screen stays in update mode, and you can run this again.
+    Install {
+        #[command(flatten)]
+        source: pages::Source,
+        /// Write everything, even what the screen has already.
+        #[arg(long)]
+        everything: bool,
         /// Save what the screen answered.
         #[arg(long, value_name = "FILE")]
         log: Option<PathBuf>,
     },
-    /// Replace all of the screen's pages. Takes about 5 minutes.
-    ///
-    /// Your photo, background and animation are part of the pages, so they are
-    /// replaced too. For now only AULA's own file is accepted, from its reset
-    /// package of 2026-05-25. If an install fails, the screen stays in update
-    /// mode, and you can run this again.
-    Install {
-        /// AULA's file with the screen's pages.
-        file: PathBuf,
+    /// Compare the screen's pages with what would be installed. Changes nothing.
+    Check {
+        #[command(flatten)]
+        source: pages::Source,
         /// Save what the screen answered.
         #[arg(long, value_name = "FILE")]
         log: Option<PathBuf>,
@@ -361,8 +375,12 @@ fn run(command: Command) -> Result<()> {
             };
             picture::upload(slot, &file, whole, preview.as_deref())
         }
-        Command::Pages(PageCommand::Check { file, log }) => pages::check(&file, log.as_deref()),
-        Command::Pages(PageCommand::Install { file, log }) => pages::install(&file, log.as_deref()),
+        Command::Pages(PageCommand::New) => pages::create(),
+        Command::Pages(PageCommand::Preview { picture, source }) => pages::preview(&source, &picture),
+        Command::Pages(PageCommand::Install { source, everything, log }) => {
+            pages::install(&source, everything, log.as_deref())
+        }
+        Command::Pages(PageCommand::Check { source, log }) => pages::check(&source, log.as_deref()),
         Command::Service => service::run(),
         Command::Backup { file } => backup::save(&file),
     }

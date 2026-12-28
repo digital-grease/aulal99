@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 digitalgrease
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Taps on the screen's numpad, by way of KDE's global shortcuts.
+//! Taps on the screen's buttons, by way of KDE's global shortcuts. KDE tells us
+//! when one of our keys is pressed, so this never reads the keyboard itself.
 //!
-//! `packaging/70-aulal99.hwdb` turns the taps into launch keys. KDE tells us
-//! when one is pressed, so this never reads the keyboard itself.
+//! Our own page sends the Numpad's keys while Num Lock is off, so they are not
+//! digits. For the Numpad's own keys, `packaging/70-aulal99.hwdb` has to turn
+//! them into launch keys first.
 
 use std::process::{Command, Stdio};
 
@@ -14,6 +16,7 @@ use zbus::message::Type;
 use zbus::{Connection, MatchRule, MessageStream};
 
 use super::config::{Button, Task};
+use crate::layout::KEYS;
 
 const KDE: &str = "org.kde.kglobalaccel";
 const KDE_PATH: &str = "/kglobalaccel";
@@ -44,14 +47,73 @@ const QT_KEYS: [i32; 16] = [
     0x0100_00F4, // enter, wordprocessor
 ];
 
-fn action_id(button: Button) -> [String; 4] {
-    let name = format!("button-{button}");
-    [COMPONENT.into(), name, "AULA L99 screen".into(), format!("Screen button {button}")]
+/// Marks the numpad's keys.
+const KEYPAD: i32 = 0x2000_0000;
+/// Qt's codes for the keys in [`KEYS`] without Num Lock.
+const PAGE_KEYS: [i32; KEYS.len()] = [
+    KEYPAD | 0x0100_0011, // 1, end
+    KEYPAD | 0x0100_0015, // 2, down
+    KEYPAD | 0x0100_0017, // 3, page down
+    KEYPAD | 0x0100_0012, // 4, left
+    KEYPAD | 0x0100_000B, // 5, clear
+    KEYPAD | 0x0100_0014, // 6, right
+    KEYPAD | 0x0100_0010, // 7, home
+    KEYPAD | 0x0100_0013, // 8, up
+    KEYPAD | 0x0100_0016, // 9, page up
+    KEYPAD | 0x0100_0006, // 0, insert
+    KEYPAD | 0x0100_0007, // period, delete
+];
+
+/// Something on the screen that was tapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tap {
+    /// A key of the Numpad.
+    Numpad(Button),
+    /// A button on our own page, counting from 0.
+    Page(usize),
 }
 
-/// Asks KDE for the buttons' keys, and calls `pressed` for every tap. Returns
+impl Tap {
+    pub fn numpad() -> Vec<Self> {
+        Button::all().map(Self::Numpad).collect()
+    }
+
+    pub fn page() -> Vec<Self> {
+        (0..PAGE_KEYS.len()).map(Self::Page).collect()
+    }
+
+    fn key(self) -> i32 {
+        match self {
+            Self::Numpad(button) => QT_KEYS[button.index()],
+            Self::Page(index) => PAGE_KEYS[index],
+        }
+    }
+
+    /// KDE's name for the shortcut.
+    fn name(self) -> String {
+        match self {
+            Self::Numpad(button) => format!("button-{button}"),
+            Self::Page(index) => format!("page-{}", index + 1),
+        }
+    }
+}
+
+impl std::fmt::Display for Tap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Numpad(button) => write!(f, "Button {button}"),
+            Self::Page(index) => write!(f, "Page button {}", index + 1),
+        }
+    }
+}
+
+fn action_id(tap: Tap) -> [String; 4] {
+    [COMPONENT.into(), tap.name(), "AULA L99 screen".into(), format!("Screen: {tap}")]
+}
+
+/// Asks KDE for these buttons' keys, and calls `pressed` for every tap. Returns
 /// only when the connection to the desktop ends.
-pub async fn listen(pressed: impl Fn(Button)) -> Result<()> {
+pub async fn listen(taps: &[Tap], pressed: impl Fn(Tap)) -> Result<()> {
     let bus = Connection::session().await.context("connecting to the desktop")?;
     // Only KDE's own signal counts, so other programs cannot fake a tap.
     let rule = MatchRule::builder()
@@ -61,26 +123,26 @@ pub async fn listen(pressed: impl Fn(Button)) -> Result<()> {
         .member("globalShortcutPressed")
         .build()?;
     // Listen before registering, so that no tap is missed.
-    let mut taps = MessageStream::for_match_rule(rule, &bus, None).await?;
-    for button in Button::all() {
-        let id = action_id(button).to_vec();
+    let mut signals = MessageStream::for_match_rule(rule, &bus, None).await?;
+    for tap in taps {
+        let id = action_id(*tap).to_vec();
         bus.call_method(Some(KDE), KDE_PATH, Some(KDE_INTERFACE), "doRegister", &(&id,))
             .await
             .context("registering with KDE's global shortcuts")?;
-        let keys = vec![(vec![QT_KEYS[button.index()], 0, 0, 0],)];
+        let keys = vec![(vec![tap.key(), 0, 0, 0],)];
         let flags = SET_PRESENT | NO_AUTOLOADING;
         bus.call_method(Some(KDE), KDE_PATH, Some(KDE_INTERFACE), "setShortcutKeys", &(&id, keys, flags))
             .await?;
     }
-    while let Some(message) = taps.next().await {
+    while let Some(message) = signals.next().await {
         let message = message?;
         let Ok((component, name, _time)) = message.body().deserialize::<(String, String, i64)>() else {
             continue;
         };
         if component == COMPONENT
-            && let Some(button) = name.strip_prefix("button-").and_then(|name| name.parse().ok())
+            && let Some(tap) = taps.iter().find(|tap| tap.name() == name)
         {
-            pressed(button);
+            pressed(*tap);
         }
     }
     Ok(())
@@ -89,8 +151,8 @@ pub async fn listen(pressed: impl Fn(Button)) -> Result<()> {
 /// Gives the keys back to KDE.
 pub async fn release() -> Result<()> {
     let bus = Connection::session().await?;
-    for button in Button::all() {
-        let [component, name, ..] = action_id(button);
+    for tap in Tap::numpad().into_iter().chain(Tap::page()) {
+        let [component, name, ..] = action_id(tap);
         bus.call_method(Some(KDE), KDE_PATH, Some(KDE_INTERFACE), "unregister", &(component, name)).await?;
     }
     Ok(())
@@ -108,7 +170,8 @@ pub fn perform(task: &Task) -> Result<()> {
 /// Starts a program that outlives this service.
 fn launch(command: &[&str]) -> Result<()> {
     let status = Command::new("systemd-run")
-        .args(["--user", "--collect", "--quiet", "--"])
+        // The command may only start another program and end, such as xdg-open.
+        .args(["--user", "--collect", "--quiet", "--property=ExitType=cgroup", "--"])
         .args(command)
         .stdin(Stdio::null())
         .status()
@@ -141,7 +204,9 @@ mod tests {
 
     #[test]
     fn every_button_has_its_own_key_in_both_lists() {
-        assert_eq!(QT_KEYS.iter().collect::<BTreeSet<_>>().len(), Button::all().count());
+        let keys: BTreeSet<_> = QT_KEYS.iter().chain(&PAGE_KEYS).collect();
+        assert_eq!(keys.len(), Button::all().count() + KEYS.len());
+        assert_eq!(Tap::Page(0).name(), "page-1");
         let hwdb = include_str!("../../../../packaging/70-aulal99.hwdb");
         let keys: BTreeMap<_, _> =
             hwdb.lines().filter_map(|l| l.strip_prefix(" KEYBOARD_KEY_")?.split_once('=')).collect();

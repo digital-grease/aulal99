@@ -23,6 +23,19 @@ Tested on one L99 with keyboard firmware 1.06, on 2026-12-25.
   the USB cable in, typing then worked at once while the screen was still dark.
   Set to 1 minute and running on battery, it also fell asleep and woke without
   lag. The other values have not been tried.
+- **The screen can stay dark after sleep.** On 2026-12-27 it did, after 16 hours. It
+  was running and had drawn its first page, 29, but its backlight was off. The
+  keyboard normally signals the screen to start with the serial command `61`. After
+  it is switched on, it then asks for the page until the screen answers. After sleep
+  it repeats the command only briefly (read in keyboard firmware 1.03). In the
+  emulator, leaving that command out gives the same picture, with AULA's pages too.
+  - Signs: page 29 and variable 0 still at its first value, 11. A normal start sets
+    it to 100. Opening Home afterwards leaves it at 11.
+  - Command `61` did nothing over USB. Opening page 1 did, and turned the light on.
+  - In the emulator, any touch that opens another page helps as well, such as a
+    swipe on one of our pages. Page 29 of AULA's file has nothing to touch.
+  - If the signal `61` comes after variable 0 is 100, the emulator stays on page 0. A
+    tap there opens the Home page.
 - **Not tested:** key locks (they share the response time packet), and most
   lighting effects.
 - The same profile sent over the dongle and over the cable leaves the same
@@ -124,6 +137,9 @@ checksum for every block. gregbrunk found on another L99 that:
   minutes 7 seconds, with all 62,336 writes accepted at once. All 974 blocks read
   back the same, including the last one. The screen then restarted by itself. This
   replaces the photo, background and animation as well.
+- **Writing only some blocks works too.** On 2026-12-27 aulal99 compared the
+  checksums, wrote the 20 blocks that differed and read everything back. All 974
+  matched. It took 54 seconds in all, 23 of them for comparing.
 - The usual Linux serial driver works. The screen restarts by itself after the
   command for it.
 - The keyboard keeps typing while its screen is in update mode.
@@ -134,6 +150,63 @@ checksum for every block. gregbrunk found on another L99 that:
   machine (QEMU, screen passed through as a USB device). Checked on 2026-12-26 up
   to the Start button, which turned active within 10 seconds. It was not pressed.
   Afterwards the checksums of all pages were the same as before.
+
+## Pages
+
+Offsets are for AULA's file of 2026-05-25, 127,599,044 bytes. A place in the file
+is also the place in the screen's memory.
+
+- Three tables, each entry 12 bytes long: 30 pages at `0x21DD0`, their backgrounds
+  at `0x5C008E`, and twice 569 pictures at `0x622A84`, once for English and once
+  for Chinese. The word at `0x174` says where the used part ends, `0xA355EC`.
+  Everything from there to `0x4000000` is zero and free.
+- Pages 24 and 29 are empty. So are pictures 365 to 398 and 436 to 499. The screen
+  shows page 29 for a moment when it starts.
+- A touch area of type `0xC001` sends a code to the keyboard and can open a page as
+  well, but **not page 24**: it then sends the code and stays where it is. Seen on
+  the L99 and in the emulator. Type `0x800B` sends no code and opens any page.
+- If two areas overlap, only one reacts: `0x800B` before `0xC001`, otherwise the
+  first in the list.
+- Variables have their first values in a table at `0x11DD0`, two bytes each with the
+  high one first.
+- AULA's start animation on page 0 is a record of type 5. It plays once while
+  variable 0 is 11, its first value. Then it sets variable 0 to 100 and opens page 1,
+  because such a record can write up to 8 values, also the page number.
+- So page 29 can plan for its use during the start. Its buttons are a picture that is
+  shown only while variable 0 is 100. It also plays the start animation, slower, and
+  so goes to the Home page after about 4 seconds if the keyboard's signal does not
+  come. On the L99 the buttons no longer flash up. Going Home without the signal was
+  seen in the emulator only.
+- A black picture on top of page 29, shown until the keyboard sets variable 8, was
+  not enough: on the L99 the buttons still flashed up before the Home page.
+- A button's picture for the pressed state stays after the touch unless there is one
+  for the normal state too, or the button opens a page. That can be its own page.
+- A finger belongs to the first area that it touches. Lifting it sets that area
+  off, even after sliding away. So a strip along the edge that opens a page works
+  like a swipe. A strip that does nothing keeps swipes away from other areas. The
+  screen notices a quick finger only some way in from the edge, so narrow strips are
+  missed now and then: 22 pixels were too few.
+- There seems to be no real swiping. The manual of the page editor (UI_Editor-II
+  V3.20) describes it, but the L99's program ignored about 130 ways of storing it.
+- The keyboard passes on 17 numpad codes (`0x30` to `0x40`) plus volume, previous,
+  next and play. Anything else is ignored, so a button cannot have a key of its
+  own.
+- **Num Lock tells our buttons from the Numpad.** With it off, KDE reports the
+  Numpad's keys as Num+End and so on, and they can be global shortcuts. Tested on
+  2026-12-26 on AULA's Numpad: without Num Lock nothing was typed and each tap was
+  reported, with it the digits were typed.
+- The tiles on the Home page are a single picture. The screen can also draw that
+  one on pages of our own, says ElliottSancrant, so it has to move.
+
+## Emulator
+
+kei825's emulator runs the screen's own program, version 2.2 from AULA's driver,
+with any file of pages. It behaved like the L99 in everything compared so far,
+including the tile that did not open page 24.
+
+- It garbles compressed backgrounds that start at some positions in a 2 KB block.
+  AULA's own pages 5 and 23 are affected too, so that is a fault of the emulator.
+- Version 2.3 does not start in it.
 
 ## Reading settings back (cable only)
 

@@ -9,7 +9,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use l99_proto::ReplyError;
-use l99_proto::install::{self, Chip, Greeting, Pages, REPLY_LEN, Report, Request};
+use l99_proto::install::{self, BLOCK, CHUNK, Chip, Greeting, Pages, REPLY_LEN, Report, Request};
 use serialport::{ClearBuffer, SerialPort, TTYPort};
 
 use crate::LinkError;
@@ -104,8 +104,9 @@ impl UpdateMode {
         self.read_back(pages, progress)
     }
 
-    /// Replaces all of the screen's pages, then lets the screen read them back
-    /// and report checksums. The caller has to compare those.
+    /// Writes these blocks of the screen's pages, counting from 0, then lets the
+    /// screen read everything back and report checksums. The caller has to compare
+    /// those.
     ///
     /// # Errors
     ///
@@ -117,17 +118,20 @@ impl UpdateMode {
         &mut self,
         identity: &Identity,
         pages: &Pages,
+        blocks: &[usize],
         mut progress: impl FnMut(Progress),
     ) -> Result<(), LinkError> {
         if identity.chip.is_none() {
             let reason = ReplyError::Unexpected(identity.chip_reply.to_vec());
             return Err(failed("recognising the memory chip", reason));
         }
+        self.greet(Greeting::Pages)?;
         self.select_memory()?;
         self.port.set_timeout(WRITE_WAIT)?;
-        for index in 0..pages.chunks() {
+        let writes = blocks.iter().flat_map(|block| block * (BLOCK / CHUNK)..(block + 1) * (BLOCK / CHUNK));
+        for (count, index) in writes.enumerate() {
             self.write(pages, index, &mut progress)?;
-            progress(Progress::Written(index + 1));
+            progress(Progress::Written(count + 1));
         }
         self.port.set_timeout(REPLY_WAIT)?;
         self.read_back(pages, |report| progress(Progress::Read(report)))
@@ -224,7 +228,7 @@ fn failed(what: &str, reason: ReplyError) -> LinkError {
 mod tests {
     use std::thread::JoinHandle;
 
-    use l99_proto::install::{BLOCK, CHUNK, Comparison};
+    use l99_proto::install::Comparison;
 
     use super::*;
 
@@ -325,7 +329,7 @@ mod tests {
                 self.faults.refuses_at = None;
                 return self.reply(&[0x7C, 9]);
             }
-            assert_eq!(index, self.writes, "out of order");
+            assert_eq!(at % BLOCK, self.block.len() % BLOCK, "out of order");
             if at.is_multiple_of(BLOCK) {
                 self.memory[at..at + BLOCK].fill(0xFF);
                 self.block.clear();
@@ -388,7 +392,8 @@ mod tests {
         let (mut screen, fake) = start(faults, pages.len() / BLOCK + 2);
         let mut progress = Vec::new();
         let identity = screen.identify().unwrap();
-        let result = screen.install(&identity, pages, |step| progress.push(step));
+        let blocks: Vec<_> = (0..pages.len() / BLOCK).collect();
+        let result = screen.install(&identity, pages, &blocks, |step| progress.push(step));
         screen.restart().unwrap();
         Outcome { result, progress, screen: fake.join().unwrap() }
     }
@@ -415,7 +420,7 @@ mod tests {
         assert!(screen.memory[pages.len()..].iter().all(|byte| *byte == 0xAA));
         assert_eq!(progress[..2], [Progress::Written(1), Progress::Written(2)]);
         assert_eq!(different(&pages, &progress), [0; 0]);
-        let mut expected = vec![0x4B, 0x4B, 0x6D, 0x6F];
+        let mut expected = vec![0x4B, 0x4B, 0x6D, 0x4B, 0x6F];
         expected.extend(vec![0x6C; pages.chunks()]);
         expected.extend([0x6E, 0x4B, 0x4F]);
         assert_eq!(screen.commands, expected);
@@ -449,7 +454,7 @@ mod tests {
         let Outcome { result, progress, screen } = install(faults, &pages());
         assert!(result.unwrap_err().to_string().starts_with("write 6 of 192: "));
         assert_eq!(progress.last(), Some(&Progress::Repeated(5)));
-        let mut expected = vec![0x4B, 0x4B, 0x6D, 0x6F];
+        let mut expected = vec![0x4B, 0x4B, 0x6D, 0x4B, 0x6F];
         expected.extend(vec![0x6C; 5 + WRITES]);
         expected.extend([0x4B, 0x4F]);
         assert_eq!(screen.commands, expected);
@@ -470,6 +475,21 @@ mod tests {
         let Outcome { result, progress, screen } = install(faults, &pages());
         assert!(result.unwrap_err().to_string().starts_with("recognising the memory chip"));
         assert_eq!((progress.len(), screen.commands), (0, vec![0x4B, 0x4B, 0x6D, 0x4B, 0x4F]));
+    }
+
+    #[test]
+    fn single_blocks_can_be_replaced_after_a_check() {
+        let pages = pages();
+        let (mut screen, fake) = start(Faults::default(), 5);
+        let identity = screen.identify().unwrap();
+        screen.checksums(&pages, |_| ()).unwrap();
+        let mut progress = Vec::new();
+        screen.install(&identity, &pages, &[0, 2], |step| progress.push(step)).unwrap();
+        screen.restart().unwrap();
+        let fake = fake.join().unwrap();
+        assert_eq!((fake.writes, different(&pages, &progress)), (128, vec![BLOCK]));
+        assert!(fake.memory[BLOCK..BLOCK * 2].iter().all(|byte| *byte == 0xAA));
+        assert_eq!(fake.memory[BLOCK * 2], pages.write(128).unwrap()[8]);
     }
 
     #[test]

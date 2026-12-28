@@ -14,6 +14,7 @@ mod macros;
 mod store;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use l99_proto::change::{CUSTOM_EFFECT, Change, Layer, Lighting, Settings};
 use l99_proto::tables::{self, KeyAction, TableError};
@@ -165,6 +166,19 @@ pub enum Sleep {
     /// 30 minutes.
     #[serde(rename = "30m")]
     ThirtyMinutes,
+}
+
+impl Sleep {
+    /// The time without use after which the keyboard sleeps.
+    #[must_use]
+    pub const fn after(self) -> Option<Duration> {
+        match self {
+            Self::Never => None,
+            Self::OneMinute => Some(Duration::from_mins(1)),
+            Self::FiveMinutes => Some(Duration::from_mins(5)),
+            Self::ThirtyMinutes => Some(Duration::from_mins(30)),
+        }
+    }
 }
 
 /// A part of a profile that can be sent on its own.

@@ -1,0 +1,77 @@
+# Your own pages of buttons on the L99's touchscreen: one or two pages with up to
+# 11 buttons in total.
+#
+# A changed action works as soon as this file is saved. Everything else is part of
+# the screen's artwork, and needs: aulal99 pages install
+#
+# icon    the name of an icon on this computer, or the path of a picture. Names
+#         that end in -symbolic are drawn in white.
+# action  run:COMMAND, open:ADDRESS or kde:COMPONENT/ACTION
+
+# Swiping in from the right edge of the Home page leads to your first page, and
+# from there to the second. These pages of AULA's are on the other side of the Home
+# page, the first one next to it: real-time, play or photos.
+left = ["real-time", "play"]
+# How close to the edge a swipe has to start, in pixels, from 10 to 60. The screen is
+# 320 wide. A wider edge leaves less room for the buttons.
+edge = 36
+
+[[page]]
+title = "Buttons"
+
+[[page.button]]
+label = "Terminal"
+icon = "utilities-terminal-symbolic"
+color = "#37474f"
+action = "run:konsole"
+
+[[page.button]]
+label = "Browser"
+icon = "web-browser-symbolic"
+color = "#1e88e5"
+action = 'run:gtk-launch "$(xdg-settings get default-web-browser)"'
+
+[[page.button]]
+label = "Files"
+icon = "folder-symbolic"
+color = "#f9a825"
+action = 'run:xdg-open "$HOME"'
+
+[[page.button]]
+label = "Screenshot"
+icon = "camera-photo-symbolic"
+color = "#8e24aa"
+action = "run:spectacle --region"
+
+[[page.button]]
+label = "Mute mic"
+icon = "microphone-sensitivity-muted-symbolic"
+color = "#e53935"
+action = "run:wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"
+
+[[page.button]]
+label = "Lock"
+icon = "system-lock-screen-symbolic"
+color = "#00897b"
+action = "run:loginctl lock-session"
+
+[[page]]
+title = "Desktop"
+
+[[page.button]]
+label = "Overview"
+icon = "view-grid-symbolic"
+color = "#3949ab"
+action = "kde:kwin/Overview"
+
+[[page.button]]
+label = "Show desktop"
+icon = "user-desktop-symbolic"
+color = "#00838f"
+action = "kde:kwin/Show Desktop"
+
+[[page.button]]
+label = "Settings"
+icon = "preferences-system-symbolic"
+color = "#546e7a"
+action = "run:systemsettings"

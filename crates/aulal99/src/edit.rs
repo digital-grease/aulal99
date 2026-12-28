@@ -4,6 +4,7 @@
 //! Commands that change the profile and the keyboard together.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use directories::ProjectDirs;
@@ -36,6 +37,18 @@ fn send(changes: &[Change]) -> Result<()> {
 /// Where profiles and the service's settings live.
 pub fn config_dir() -> Result<PathBuf> {
     Ok(ProjectDirs::from("", "", "aulal99").context("no home directory")?.config_dir().to_owned())
+}
+
+/// Where larger files are kept, such as AULA's pages and the last uploads.
+pub fn data_dir() -> Result<PathBuf> {
+    Ok(ProjectDirs::from("", "", "aulal99").context("no home directory")?.data_dir().to_owned())
+}
+
+/// When the keyboard sleeps, according to the active profile. Nothing if it never
+/// does, or if that is unknown.
+pub fn sleeps_after() -> Option<Duration> {
+    let store = store().ok()?;
+    store.load(&store.active().ok()?).ok()?.settings.sleep.after()
 }
 
 fn store() -> Result<Store> {

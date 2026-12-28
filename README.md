@@ -6,7 +6,7 @@ or the 2.4G dongle. Unofficial, and not affiliated with AULA.
 It sets lighting, per-key colours, key remaps, macros, the sleep timer and
 response time, and it runs actions when you tap the screen's numpad. All of that
 also works wirelessly. Over the cable it stores pictures and animations on the
-touchscreen. Custom touchscreen pages and a GUI are planned.
+touchscreen, and it can add pages of your own buttons to it. A GUI is planned.
 
 ## Set up
 
@@ -57,29 +57,20 @@ aulal99 apply                 # send the active profile again, after editing it
 Before the first change, `aulal99 backup before.json` saves the keyboard's raw
 settings over the cable. There is no restore command yet.
 
-## Screen buttons, load and weather
+## Load, weather and music on the screen
 
-A background service turns taps on the touchscreen's numpad into actions on
-your computer, and keeps the screen's Real-time page up to date. Both also work
-over the dongle. The buttons need KDE Plasma.
+A background service keeps the screen's Real-time page up to date, makes the
+lights follow music, and runs the actions of screen buttons. All of it also works
+over the dongle.
 
 ```sh
-sudo install -m 644 packaging/70-aulal99.hwdb /etc/udev/hwdb.d/
-sudo systemd-hwdb update
-sudo udevadm trigger --subsystem-match=input
 install -Dm 644 packaging/aulal99.service ~/.config/systemd/user/aulal99.service
 systemctl --user enable --now aulal99
 
-aulal99 button set 7 run:konsole
-aulal99 button set 8 kde:kwin/Overview
-aulal99 button set 9 open:https://example.com
 aulal99 weather "Paris"
 aulal99 music up --colors rainbow
 ```
 
-- The hwdb file makes the screen's numpad send launch keys instead of digits,
-  for the L99 only. KDE reports those keys to the service, so nothing has to
-  read your typing. While it is installed, the screen's numpad does not type.
 - Weather comes from Open-Meteo, which receives the coordinates of the place
   you name, rounded to about 11 km. Nothing is sent until you set a place.
 - Graphics load is that of the card with the most memory of its own, so the
@@ -94,7 +85,62 @@ aulal99 music up --colors rainbow
   lighting returns about 6 seconds after the music ends.
 - Settings are in `~/.config/aulal99/service.toml`. The service notices changes.
 
-To undo the numpad change, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run
+## Your own pages of buttons
+
+One or two pages with up to 11 buttons of your own, a new tile for them on the
+Home page, and swipes between screens. Installing them needs the cable. After that
+the buttons also work over the dongle. They need the service above and KDE Plasma.
+
+```sh
+aulal99 pages new                       # writes ~/.config/aulal99/page.toml
+aulal99 pages preview pages.png --factory "L99 keyboard Screen reset firmware.exe"
+aulal99 pages install
+```
+
+- The pages are added to AULA's own ones. Those come from the screen reset program
+  in AULA's "L99 reset firmware 2026.5.25". It is only read, and only needed the
+  first time.
+- Swipe in from the left or right edge of the screen to go from one to the next.
+  `page.toml` says which of AULA's pages belong to the row. The swipe has to start
+  at the very edge, because anything else counts as a tap on what is there. `edge`
+  in the same file says how wide the edge is.
+- Before installing, plug the cable in, choose wired on the screen under
+  Settings > Connection, then hold Fn and press X, 0, 6. The first time takes about
+  5 minutes. After that, only what has changed is written, often within a minute.
+  Afterwards switch the keyboard off and on.
+- Pictures that you uploaded with aulal99 are kept. `aulal99 pages install
+  --original` brings back AULA's pages without any changes.
+- If the weather is set to degrees Fahrenheit, the Real-time page says so too.
+- Num Lock is off while one of your pages is open. That is how the buttons differ
+  from the screen's Numpad, which goes on typing digits. The service turns Num Lock
+  on again when the screen starts anew. If the two are ever mixed up, tap Num on the
+  Numpad once.
+- The screen can stay dark when the keyboard wakes up. With pages of your own it
+  should go to the Home page by itself after about 4 seconds. With the cable in, the
+  service also notices it, whatever pages are installed. If neither helps, switch the
+  keyboard off and on.
+- **This replaces the screen's pages at your own risk.** The screen's own program
+  is never touched, so an install that fails can be repeated. AULA's reset
+  program for Windows is the way back if that does not help.
+
+## The Numpad as buttons
+
+Without installing anything on the screen, its Numpad can run actions instead of
+typing:
+
+```sh
+sudo install -m 644 packaging/70-aulal99.hwdb /etc/udev/hwdb.d/
+sudo systemd-hwdb update
+sudo udevadm trigger --subsystem-match=input
+
+aulal99 button set 7 run:konsole
+aulal99 button set 8 kde:kwin/Overview
+aulal99 button set 9 open:https://example.com
+```
+
+The hwdb file makes the Numpad send launch keys instead of digits, for the L99
+only. KDE reports those keys to the service, so nothing has to read your typing.
+To undo it, delete `/etc/udev/hwdb.d/70-aulal99.hwdb`, run
 `sudo systemd-hwdb update`, and reconnect the keyboard.
 
 ## Pictures on the touchscreen
