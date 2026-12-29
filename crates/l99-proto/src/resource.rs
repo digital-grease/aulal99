@@ -113,6 +113,9 @@ pub enum ResourceError {
     /// ignore it.
     #[error("a page has an invalid touch area or too many of them")]
     Record,
+    /// The screen could not read this file.
+    #[error("the file with the finished pages is damaged")]
+    Damaged,
     /// Something changed that no operation was meant to change.
     #[error("an unexpected change at {0:#x}")]
     Unexpected(usize),
@@ -500,6 +503,22 @@ impl<'a> Resource<'a> {
             return Err(ResourceError::NotFactory);
         }
         Ok(Self { factory, data: factory.to_vec(), changed: Vec::new() })
+    }
+
+    /// Takes over a file that was made elsewhere from AULA's own one. Only the part with
+    /// the pages may be different.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen could not read its pages, or something else is different.
+    pub fn adopt(factory: &'a [u8], made: Vec<u8>) -> Result<Self, ResourceError> {
+        let file = Self::new(factory)?;
+        let view = View::new(&made).ok_or(ResourceError::NotFactory)?;
+        let fits = view.long(END).is_some_and(|end| (FACTORY_END..=LIMIT).contains(&end));
+        if !fits || !(0..PAGES).all(|page| view.draw(page).is_some()) {
+            return Err(ResourceError::Damaged);
+        }
+        Ok(Self { data: made, changed: once(0..LIMIT).collect(), ..file })
     }
 
     /// The file as it is now.
@@ -1020,5 +1039,21 @@ mod tests {
         for icon in FREE_ICONS.chain([MOVED_TILES]) {
             Resource::new(&data).unwrap().check_free(icon).unwrap();
         }
+    }
+
+    #[test]
+    fn pages_made_elsewhere_are_checked() {
+        let factory = factory();
+        let adopt = |at: usize, bytes: &[u8]| {
+            let mut made = factory.clone();
+            made[at..at + bytes.len()].copy_from_slice(bytes);
+            Resource::adopt(&factory, made)?.finish()
+        };
+        assert_eq!(adopt(FACTORY_END, &[1, 2, 3]).unwrap()[FACTORY_END..][..4], [1, 2, 3, 0]);
+        assert_eq!(adopt(LIMIT + 7, &[1]), Err(ResourceError::Unexpected(LIMIT + 7)));
+        // Its tables are elsewhere, it claims more space than there is, a list ends too late.
+        assert_eq!(adopt(PAGE_TABLE.1, &[1]), Err(ResourceError::NotFactory));
+        assert_eq!(adopt(END, &(LIMIT + 1).to_le_bytes()[..4]), Err(ResourceError::Damaged));
+        assert_eq!(adopt(page_entry(7) + 3, &[0xFF]), Err(ResourceError::Damaged));
     }
 }

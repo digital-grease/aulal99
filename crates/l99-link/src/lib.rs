@@ -5,7 +5,7 @@
 //!
 //! Only [`Keyboard::apply`] changes anything on the keyboard, and only
 //! [`Screen::store`] and [`UpdateMode::install`] on the screen.
-//! [`Screen::open_home_if_dark`] can change the page it shows.
+//! [`Screen::open_first_if_dark`] can change the page it shows.
 
 mod keyboard;
 mod screen;

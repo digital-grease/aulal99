@@ -71,6 +71,8 @@ fn program() -> Option<&'static Path> {
 struct Shown {
     /// The signals of our own pages, if there are any.
     pages: Option<Signals>,
+    /// The screen starts with one of them.
+    first: bool,
     /// One of them is open.
     open: bool,
     /// The Numpad's keys that do something else than type.
@@ -108,6 +110,8 @@ impl Shown {
 #[derive(Default)]
 struct State {
     shown: Shown,
+    /// Which page is open is not known yet.
+    fresh: bool,
     times: Times,
     /// Where the running helper reads its commands.
     helper: Option<ChildStdin>,
@@ -117,6 +121,8 @@ struct State {
     ask: Vec<Instant>,
     /// Counts the lines from the helper, to see whether an answer is still true.
     heard: usize,
+    /// The last tap. The desktop does not hear of it.
+    tapped: Option<Instant>,
 }
 
 impl State {
@@ -152,7 +158,7 @@ impl State {
             let wired = change == "connected";
             if connection == "cable" && std::mem::replace(&mut self.wired, wired) != wired {
                 // The connection is chosen on one of AULA's pages.
-                self.change(|shown| shown.open = false);
+                self.change(|shown| shown.open = shown.first);
             }
             // A signal that came before the helper was ready has reached the desktop. If it
             // was Num Lock, that has to be put right.
@@ -160,6 +166,7 @@ impl State {
             return Ok(None);
         }
         let usage = u8::from_str_radix(line, 16).with_context(|| format!("aulal99-taps said {line:?}"))?;
+        self.tapped = Some(now);
         Ok(self.change(|shown| shown.tap(usage)))
     }
 }
@@ -170,27 +177,37 @@ pub struct Taps(Mutex<State>);
 impl Default for Taps {
     fn default() -> Self {
         // The screen does not notice when this service starts again.
-        let open = note().is_some_and(|note| note.exists());
-        Self(Mutex::new(State { shown: Shown { open, ..Shown::default() }, ..State::default() }))
+        let noted = note().and_then(|note| fs::read_to_string(note).ok());
+        let shown = Shown { open: noted.as_deref() == Some(OPEN), ..Shown::default() };
+        Self(Mutex::new(State { shown, fresh: noted.is_none(), ..State::default() }))
     }
 }
 
 impl Taps {
-    /// Takes over the settings: the signals of our own pages, if there are any, and the
-    /// keys of the Numpad that have an action.
-    pub fn update(&self, times: Times, pages: Option<Signals>, numpad: Vec<Button>) {
+    /// Takes over the settings: the signals of our own pages, if there are any, whether the
+    /// screen starts with one of them, and the keys of the Numpad that have an action.
+    pub fn update(&self, times: Times, pages: Option<Signals>, first: bool, numpad: Vec<Button>) {
         let mut state = lock(&self.0);
         if state.times != times {
             state.times = times;
             state.tell();
         }
-        state.change(|shown| *shown = Shown { pages, open: shown.open && pages.is_some(), numpad });
+        let fresh = std::mem::take(&mut state.fresh) || state.shown.first != first;
+        state.change(|shown| {
+            let open = if fresh { first } else { shown.open };
+            *shown = Shown { pages, first, open: open && pages.is_some(), numpad };
+        });
     }
 
-    /// The screen went back to its Home page by itself. Returns whether one of our pages
-    /// was open.
-    pub fn at_home(&self) -> bool {
-        lock(&self.0).change(|shown| std::mem::take(&mut shown.open))
+    /// The screen went back to its first page by itself. Returns whether that makes a
+    /// difference.
+    pub fn at_first(&self) -> bool {
+        lock(&self.0).change(|shown| std::mem::replace(&mut shown.open, shown.first) != shown.first)
+    }
+
+    /// When something was last tapped.
+    pub fn last(&self) -> Option<Instant> {
+        lock(&self.0).tapped
     }
 
     /// Whether it is time to ask the screen for its page. What this returns goes to
@@ -252,7 +269,11 @@ impl Taps {
     }
 }
 
-/// A file that is there while one of our pages is open. It goes away with the session.
+/// What the file below says while one of our pages is open, and while none is.
+const OPEN: &str = "open\n";
+const CLOSED: &str = "closed\n";
+
+/// A file that remembers whether one of our pages is open. It goes away with the session.
 fn note() -> Option<PathBuf> {
     Some(PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("aulal99-page-is-open"))
 }
@@ -263,7 +284,7 @@ fn remember(open: bool) {
         && let Some(note) = note()
     {
         // Matters only if the service starts again meanwhile.
-        _ = if open { fs::write(note, "") } else { fs::remove_file(note) };
+        _ = fs::write(note, if open { OPEN } else { CLOSED });
     }
 }
 
@@ -274,8 +295,8 @@ mod tests {
 
     use super::*;
 
-    const OPEN: u8 = 0x53;
-    const CLOSE: u8 = 0x57;
+    const IN: u8 = 0x53;
+    const OUT: u8 = 0x57;
 
     fn button(name: &str) -> Button {
         name.parse().unwrap()
@@ -289,22 +310,22 @@ mod tests {
         assert_eq!(shown.taken(), [0x5F, 0x57]);
         assert_eq!(shown.tap(0x5F), Some(Tap::Numpad(button("7"))));
         // Without pages of our own, the signals are ordinary keys.
-        assert_eq!((shown.tap(CLOSE), shown.open), (Some(Tap::Numpad(button("+"))), false));
+        assert_eq!((shown.tap(OUT), shown.open), (Some(Tap::Numpad(button("+"))), false));
     }
 
     #[test]
     fn the_signals_tell_our_pages_from_the_numpad() {
         let mut shown =
             Shown { pages: Some(Signals::default()), numpad: vec![button("1")], ..Shown::default() };
-        assert_eq!(shown.taken(), [OPEN, 0x59]);
+        assert_eq!(shown.taken(), [IN, 0x59]);
         assert_eq!(shown.tap(0x59), Some(Tap::Numpad(button("1"))));
         // It also comes on the way from our second page to the first.
-        assert_eq!([shown.tap(OPEN), shown.tap(OPEN)], [None, None]);
+        assert_eq!([shown.tap(IN), shown.tap(IN)], [None, None]);
         assert_eq!(shown.taken().len(), 17);
         let taps = [0x59, 0x61, 0x62, 0x63].map(|usage| shown.tap(usage));
         assert_eq!(taps, [0, 8, 9, 10].map(|index| Some(Tap::Page(index))));
-        assert_eq!(shown.tap(CLOSE), None);
-        assert_eq!(shown.taken(), [OPEN, 0x59]);
+        assert_eq!(shown.tap(OUT), None);
+        assert_eq!(shown.taken(), [IN, 0x59]);
     }
 
     #[test]
@@ -312,16 +333,16 @@ mod tests {
         let mut shown = Shown { pages: Some(Signals::default()), ..Shown::default() };
         // The way in was lost. After the way back and in again, all is well.
         assert_eq!(shown.tap(0x59), Some(Tap::Numpad(button("1"))));
-        shown.tap(CLOSE);
-        shown.tap(OPEN);
+        shown.tap(OUT);
+        shown.tap(IN);
         assert_eq!(shown.tap(0x59), Some(Tap::Page(0)));
         // The way back was lost. A key that our pages do not have says so.
         assert_eq!(shown.tap(0x58), None);
-        assert_eq!(shown.taken(), [OPEN]);
+        assert_eq!(shown.taken(), [IN]);
         // And so do the next way in and back.
-        shown.tap(OPEN);
-        shown.tap(OPEN);
-        shown.tap(CLOSE);
+        shown.tap(IN);
+        shown.tap(IN);
+        shown.tap(OUT);
         assert!(!shown.open);
     }
 
@@ -329,7 +350,7 @@ mod tests {
     fn the_screen_is_asked_after_a_change_of_the_connection() {
         let taps = Taps(Mutex::default());
         let times = Times { ask_ms: vec![2000, 6000], ..Times::default() };
-        taps.update(times, Some(Signals::default()), vec![]);
+        taps.update(times, Some(Signals::default()), false, vec![]);
         let start = Instant::now();
         let hear = |line: &str| lock(&taps.0).hear(line, start).unwrap();
         let at = |ms| taps.is_unsure(start + Duration::from_millis(ms));
@@ -361,6 +382,30 @@ mod tests {
     }
 
     #[test]
+    fn our_pages_can_be_the_usual_ones() {
+        let taps = Taps(Mutex::new(State { fresh: true, ..State::default() }));
+        let update = |first| taps.update(Times::default(), Some(Signals::default()), first, vec![]);
+        let hear = |line: &str| lock(&taps.0).hear(line, Instant::now()).unwrap();
+        let is_open = || lock(&taps.0).shown.open;
+        update(true);
+        assert!(hear("connected dongle").is_none() && taps.last().is_none());
+        assert_eq!(hear("59"), Some(Tap::Page(0)));
+        assert!(taps.last().is_some());
+        // The Numpad opens, and stays open when the settings change.
+        hear("57");
+        update(true);
+        assert!(!is_open());
+        // After a start and in another mode, the first page is there again.
+        assert!(taps.at_first() && is_open() && !taps.at_first());
+        hear("57");
+        hear("connected cable");
+        assert!(is_open());
+        // Other pages were installed.
+        update(false);
+        assert!(!is_open() && !taps.at_first());
+    }
+
+    #[test]
     fn every_key_of_the_numpad_is_there_once() {
         assert_eq!(NUMPAD.into_iter().collect::<BTreeSet<_>>(), (0x54..=0x63).collect::<BTreeSet<_>>());
         assert_eq!(NUMPAD.len(), Button::all().count());
@@ -377,7 +422,7 @@ mod tests {
             String::from_utf8(cat.wait_with_output().unwrap().stdout).unwrap()
         };
         let times = "look 500\nsettle 700\n";
-        let home = Shown { pages: Some(Signals::default()), open: false, numpad: vec![button("0")] };
+        let home = Shown { pages: Some(Signals::default()), numpad: vec![button("0")], ..Shown::default() };
         assert_eq!(told(home.clone()), format!("{times}take 53 62\nnum-lock\n"));
         assert!(told(Shown { open: true, ..home.clone() }).ends_with(" 62 63\n"));
         // Without pages of our own, Num Lock is none of our business.

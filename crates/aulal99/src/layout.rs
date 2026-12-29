@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use l99_profile::Color;
-use l99_proto::resource::{FREE_PAGES, Key, PHOTOS, PLAY, REAL_TIME};
+use l99_proto::resource::{FREE_PAGES, Key, PAGES, PHOTOS, PLAY, REAL_TIME};
 use serde::{Deserialize, Serialize};
 
 use crate::service::config::Task;
@@ -47,6 +47,9 @@ pub struct Layout {
     pub edge: usize,
     #[serde(default, skip_serializing_if = "Signals::are_usual")]
     pub signals: Signals,
+    /// The screen's pages were made elsewhere, with scenes of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scenes: Option<Scenes>,
     #[serde(rename = "page")]
     pub pages: Vec<Page>,
 }
@@ -72,6 +75,27 @@ impl Signals {
     fn are_usual(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Pages that were not made from this layout. The screen starts with one of ours, and only
+/// the Numpad is AULA's. The numbers are those of the screen's pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenes {
+    /// The finished file with all of the screen's pages.
+    pub file: PathBuf,
+    /// Shown after the start.
+    pub main: u8,
+    /// Opened when nobody has used the computer for a while.
+    pub sleep: u8,
+    /// All pages of that scene.
+    pub asleep: Vec<u8>,
+    /// Opened when somebody is back. It has to lead to `main` by itself.
+    pub wake: u8,
+    /// After how many minutes the first one comes. Usually as many as the keyboard waits
+    /// before it sleeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u8>,
 }
 
 /// The keys of the Numpad that no button uses.
@@ -217,6 +241,12 @@ impl std::str::FromStr for Layout {
         ensure!(!twice, "a page can only be in the row once");
         ensure!((10..=60).contains(&layout.edge), "edge has to be from 10 to 60, not {}", layout.edge);
         ensure!(layout.signals.open != layout.signals.close, "the two signals have to be different keys");
+        if let Some(scenes) = &layout.scenes {
+            let pages = [scenes.main, scenes.sleep, scenes.wake].into_iter().chain(scenes.asleep.clone());
+            ensure!(pages.map(usize::from).all(|page| page < PAGES), "the screen has only pages 0 to 29");
+            ensure!(scenes.asleep.contains(&scenes.sleep), "asleep has to contain the page of sleep");
+            ensure!(scenes.minutes != Some(0), "minutes cannot be 0");
+        }
         Ok(layout)
     }
 }
@@ -262,6 +292,12 @@ mod tests {
         let signals = "[signals]\nopen = 'plus'\n";
         assert!(error(&format!("{signals}{page}{button}")).contains("different"));
         assert!(error(&format!("{}{page}{button}", signals.replace("plus", "one"))).contains("num-lock"));
+        let scenes =
+            |sleep| format!("[scenes]\nfile = 'x'\nmain = 19\nsleep = {sleep}\nasleep = [25]\nwake = 26\n");
+        assert!(format!("{}{page}{button}", scenes(25)).parse::<Layout>().is_ok());
+        assert!(error(&format!("{}{page}{button}", scenes(28))).contains("asleep has to contain"));
+        assert!(error(&format!("{}{page}{button}", scenes(30))).contains("0 to 29"));
+        assert!(error(&format!("{}minutes = 0\n{page}{button}", scenes(25))).contains("cannot be 0"));
     }
 
     #[test]

@@ -10,11 +10,11 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail, ensure};
 use l99_link::{Identity, Progress, UpdateMode};
 use l99_proto::install::{BLOCK, CHUNK, Comparison, Pages, Report};
-use l99_proto::resource::{Art, FREE_PAGES, HOME, REAL_TIME, View};
+use l99_proto::resource::{Art, FREE_PAGES, HOME, REAL_TIME, Resource, View};
 use sha2::{Digest as _, Sha256};
 use zbus::OwnedFd;
 
-use crate::layout::Layout;
+use crate::layout::{Layout, Scenes};
 use crate::service::config::Config;
 use crate::{Event, design, picture};
 
@@ -53,6 +53,12 @@ impl Source {
         let path = Layout::path()?;
         let layout = Layout::load(&path)?;
         let layout = layout.context("there is no page yet. Start with: aulal99 pages new")?;
+        if let Some(Scenes { file, .. }) = &layout.scenes {
+            let made = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
+            let mut made = Resource::adopt(&factory, made)?;
+            picture::kept()?.iter().try_for_each(|upload| made.keep(upload))?;
+            return Ok(made.finish()?);
+        }
         let weather = Config::load(&Config::path()?)?.weather;
         let fahrenheit = weather.is_some_and(|weather| weather.fahrenheit);
         design::build(&factory, &layout, fahrenheit, &picture::kept()?)

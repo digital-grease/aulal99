@@ -10,8 +10,12 @@ use crate::ReplyError;
 
 /// The page being shown.
 pub const PAGE: u16 = 0x7000;
+/// The number of the Home page.
+pub const HOME: u8 = 1;
 /// The screen's brightness.
 pub const BRIGHTNESS: u16 = 0x7001;
+/// The highest value of [`BRIGHTNESS`].
+pub const BRIGHTEST: u8 = 63;
 /// Plays AULA's start animation: once while this is [`NOT_STARTED`], its first value.
 /// Then it becomes [`HAS_STARTED`].
 pub const ANIMATION: u16 = 0;
@@ -41,6 +45,13 @@ pub fn read_request(address: u16, count: u8) -> Vec<u8> {
 #[must_use]
 pub fn open_page(page: u8) -> Vec<u8> {
     write_request(PAGE, page.into())
+}
+
+/// Sets the backlight, from 0 to [`BRIGHTEST`]. It acts at once, and the screen does not
+/// reply.
+#[must_use]
+pub fn set_brightness(level: u8) -> Vec<u8> {
+    write_request(BRIGHTNESS, level.min(BRIGHTEST).into())
 }
 
 /// Tells the screen's pages that the start is over. The screen does not reply, and it
@@ -194,6 +205,8 @@ mod tests {
     #[test]
     fn opening_home_is_the_frame_that_woke_a_real_screen() {
         assert_eq!(open_page(1), [0x5A, 0xA5, 0x07, 0x10, 0x70, 0x00, 0x00, 0x01, 0x3E, 0xC3]);
+        assert_eq!(set_brightness(6), [0x5A, 0xA5, 0x07, 0x10, 0x70, 0x01, 0x00, 0x06, 0x2E, 0xC1]);
+        assert_eq!(set_brightness(200), set_brightness(BRIGHTEST));
     }
 
     #[test]

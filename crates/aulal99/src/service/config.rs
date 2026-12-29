@@ -11,9 +11,11 @@ use std::io::{ErrorKind, Write as _};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use l99_proto::music::{self, COLORS};
+use l99_proto::screen::BRIGHTEST;
 use serde::{Deserialize, Serialize};
 
 /// The whole file. Weather, music and buttons are off until they are set.
@@ -27,6 +29,9 @@ pub struct Config {
     pub weather: Option<Weather>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub music: Option<Music>,
+    /// Dims the keyboard's screen while nobody uses the computer. Needs the cable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dim: Option<Dim>,
     pub taps: Times,
     /// Actions for the keys on the screen's numpad.
     pub buttons: BTreeMap<Button, Task>,
@@ -39,6 +44,7 @@ impl Default for Config {
             live: Live::default(),
             weather: None,
             music: None,
+            dim: None,
             taps: Times::default(),
             buttons: BTreeMap::new(),
         }
@@ -78,6 +84,38 @@ pub struct Music {
     pub lights: Lights,
     #[serde(default)]
     pub colors: ColorSet,
+}
+
+/// When to dim the screen, and how much.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dim {
+    /// Minutes without any input, at least 1.
+    pub minutes: u8,
+    /// How bright it is then. The screen goes up to 63.
+    pub brightness: u8,
+}
+
+impl Default for Dim {
+    fn default() -> Self {
+        Self { minutes: 1, brightness: 6 }
+    }
+}
+
+impl Dim {
+    pub fn after(self) -> Duration {
+        Duration::from_mins(self.minutes.into())
+    }
+
+    fn check(self) -> Result<()> {
+        ensure!(self.minutes >= 1, "dim.minutes must be at least 1");
+        ensure!(
+            (1..BRIGHTEST).contains(&self.brightness),
+            "dim.brightness has to be from 1 to {}",
+            BRIGHTEST - 1
+        );
+        Ok(())
+    }
 }
 
 /// Where the bars on the keys start.
@@ -299,6 +337,7 @@ impl Config {
             bail!("in {}: live.seconds must be at least 1", path.display());
         }
         config.taps.check().with_context(|| format!("in {}", path.display()))?;
+        config.dim.map_or(Ok(()), Dim::check).with_context(|| format!("in {}", path.display()))?;
         Ok(config)
     }
 
@@ -354,6 +393,16 @@ mod tests {
             ("ask_ms = [2000, 2500]", "1000 later"),
         ] {
             assert!(with(text).check().unwrap_err().to_string().contains(words), "{text}");
+        }
+    }
+
+    #[test]
+    fn dimming_has_limits() {
+        let with = |text: &str| toml::from_str::<Config>(text).unwrap().dim;
+        assert_eq!((with(""), with("[dim]")), (None, Some(Dim { minutes: 1, brightness: 6 })));
+        assert!(with("[dim]\nminutes = 3").unwrap().check().is_ok());
+        for text in ["minutes = 0", "brightness = 0", "brightness = 63"] {
+            assert!(with(&format!("[dim]\n{text}")).unwrap().check().is_err(), "{text}");
         }
     }
 

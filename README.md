@@ -131,6 +131,16 @@ aulal99 music up --colors rainbow
   that is asleep counts as 0 and is not woken.
 - Over 2.4G, updates pause after a minute without input on the computer, so that
   the keyboard can go to sleep. The desktop reports only that there was no input.
+- The keyboard's screen can dim while nobody uses the computer, which spares its
+  backlight. That needs the cable, and the app has a switch for it. Input on the
+  computer brings the old brightness back, and so does a tap on a button of your own
+  pages. Swipes and AULA's pages do not, because the computer does not hear of them:
+
+  ```toml
+  [dim]
+  minutes = 1      # without input
+  brightness = 6   # the screen goes from 0 to 63
+  ```
 - Music moves the bars on the screen's Play page and, with `up` or `down`, the
   key lights. With `screen` the keys stay dark while music plays. `off` stops it
   all. It needs PipeWire. The sound is measured in memory and never stored.
@@ -190,6 +200,20 @@ aulal99 pages install
   should go to the Home page by itself after about 4 seconds. With the cable in, the
   service also notices it, whatever pages are installed. If neither helps, switch the
   keyboard off and on.
+- If you make the whole file with the screen's pages yourself, name it in `page.toml`. Its
+  buttons use the keys 1 to 9, 0 and the decimal point, in the order of `page.toml`. Plus
+  leads to the Numpad and Num Lock away from it. With the cable in, the service opens `sleep`
+  when you have not used the computer for as long as the keyboard waits before it sleeps, or
+  for `minutes`. When you are back it opens `wake`, which has to lead to `main` by itself:
+
+  ```toml
+  [scenes]
+  file = "/home/you/pages.bin"
+  main = 19
+  sleep = 2          # not 25, which always plays the uploaded animation
+  asleep = [2, 16]   # all pages of that scene, but not 28, which is dark
+  wake = 26
+  ```
 - **This replaces the screen's pages at your own risk.** The screen's own program
   is never touched, so an install that fails can be repeated. AULA's reset
   program for Windows is the way back if that does not help.

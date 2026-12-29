@@ -443,7 +443,13 @@ mod tests {
         painter.tile(&page.title).unwrap();
         painter
             .page(
-                &Layout { left: vec![], edge: 36, signals: Signals::default(), pages: vec![page] },
+                &Layout {
+                    left: vec![],
+                    edge: 36,
+                    signals: Signals::default(),
+                    scenes: None,
+                    pages: vec![page],
+                },
                 0,
                 &areas(2, 36),
                 true,

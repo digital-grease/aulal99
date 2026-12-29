@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// A normal start takes about two seconds.
 const SETTLED: Duration = Duration::from_secs(5);
+/// The same with a start animation that is longer than AULA's.
+const SETTLED_SLOWLY: Duration = Duration::from_secs(15);
 
 /// Asks for one look at the screen each time it has started.
 #[derive(Default)]
@@ -21,10 +23,10 @@ pub struct Starts {
 
 impl Starts {
     /// Whether the time for that look has come.
-    pub fn look_now(&mut self, cable: Option<&str>, now: Instant) -> bool {
+    pub fn look_now(&mut self, cable: Option<&str>, slow: bool, now: Instant) -> bool {
         if self.cable.as_deref() != cable {
             self.cable = cable.map(Into::into);
-            self.due = cable.map(|_| now + SETTLED);
+            self.due = cable.map(|_| now + if slow { SETTLED_SLOWLY } else { SETTLED });
         }
         self.due.take_if(|due| *due <= now).is_some()
     }
@@ -74,12 +76,14 @@ mod tests {
     #[test]
     fn each_start_of_the_screen_gets_one_look() {
         let (mut starts, start) = (Starts::default(), Instant::now());
-        let mut at = |second, cable| starts.look_now(cable, start + Duration::from_secs(second));
+        let mut at = |second, cable| starts.look_now(cable, false, start + Duration::from_secs(second));
         assert_eq!([0, 4, 5, 6, 600].map(|s| at(s, Some("84"))), [false, false, true, false, false]);
         // It went away before its turn came, and then stayed.
         assert_eq!([601, 603].map(|s| at(s, Some("85"))), [false, false]);
         assert_eq!([604, 700].map(|s| at(s, None)), [false, false]);
         assert_eq!([701, 706, 707].map(|s| at(s, Some("86"))), [false, true, false]);
+        let mut at = |second| starts.look_now(Some("87"), true, start + Duration::from_secs(second));
+        assert_eq!([800, 814, 815, 816].map(&mut at), [false, false, true, false]);
     }
 
     #[test]

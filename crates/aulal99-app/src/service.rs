@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 use std::process::{Command, Stdio};
 
 use anyhow::{Result, ensure};
-use aulal99::service::config::{ColorSet, Config, Lights, Music, Times, Weather};
+use aulal99::service::config::{ColorSet, Config, Dim, Lights, Music, Times, Weather};
 use aulal99::service::{helper_is_installed, weather};
 use iced::widget::{button, column, container, pick_list, row, scrollable, slider, text};
 use iced::{Center, Element, Fill, Task};
@@ -52,6 +52,7 @@ impl State {
 pub enum Message {
     Tray(bool),
     Live(bool),
+    Dim(bool),
     Place(String),
     Find,
     Found(Result<Weather, String>),
@@ -100,6 +101,7 @@ impl App {
         match message {
             Message::Tray(on) => config.tray = on,
             Message::Live(on) => config.live.enabled = on,
+            Message::Dim(on) => config.dim = on.then(Dim::default),
             Message::Place(place) => service.place = place,
             Message::Find => {
                 service.searching = true;
@@ -208,10 +210,12 @@ impl App {
                 pick_list(sets, Some(music.colors), Message::Colors).text_size(14).padding(9).width(180),
             )
         });
+        let dim = "Dim the keyboard's screen while nobody uses the computer (with the cable in)";
         let content = column![
             row![text("Background service").size(18), state.spacing(10).align_y(Center)].spacing(16).align_y(Center),
             style::switch("Show the battery level in the system tray", config.tray, Message::Tray),
             style::switch("Show load, clock and weather on the Real-time page", config.live.enabled, Message::Live),
+            style::switch(dim, config.dim.is_some(), Message::Dim),
             style::labelled(
                 "Weather for",
                 column![

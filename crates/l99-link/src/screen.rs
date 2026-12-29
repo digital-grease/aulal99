@@ -24,11 +24,10 @@ const REPLY_WAIT: Duration = Duration::from_millis(1500);
 const STORE_WAIT: Duration = Duration::from_secs(3);
 /// How long the screen needs to open a page.
 const PAGE_WAIT: Duration = Duration::from_millis(600);
-/// The page on which the screen waits for the keyboard's signal, the one with AULA's start
-/// animation, and the one where it should end.
+/// The page on which the screen waits for the keyboard's signal, and the one with AULA's
+/// start animation.
 const WAITING: u16 = 29;
 const ANIMATION: u16 = 0;
-const HOME: u8 = 1;
 
 /// An open connection to the touchscreen.
 pub struct Screen(TTYPort);
@@ -83,9 +82,35 @@ impl Screen {
         Ok(page.filter(|_| !starting))
     }
 
-    /// Opens the Home page if the screen did not get there by itself. It stays dark on
-    /// its first page if it missed the keyboard's signal to start, and black on the next
-    /// one if that came twice. Returns whether that was the case.
+    /// Opens a page. The screen does not say whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen cannot be reached.
+    pub fn open_page(&mut self, page: u8) -> Result<(), LinkError> {
+        self.send(&screen::open_page(page))?;
+        sleep(PAGE_WAIT);
+        Ok(())
+    }
+
+    /// Sets the backlight, from 0 to [`screen::BRIGHTEST`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the screen does not say afterwards that it has this brightness.
+    pub fn set_brightness(&mut self, level: u8) -> Result<(), LinkError> {
+        self.send(&screen::set_brightness(level))?;
+        sleep(PAGE_WAIT);
+        if self.read(screen::BRIGHTNESS, 1)? != [u16::from(level.min(screen::BRIGHTEST))] {
+            return Err(LinkError::NoAnswer("setting its brightness".into()));
+        }
+        Ok(())
+    }
+
+    /// Opens the page that comes after the start, usually [`screen::HOME`], if the screen
+    /// did not get there by itself. It stays dark if it missed the keyboard's signal to
+    /// start, and black on its animation's page if that came twice. Returns whether that
+    /// was the case.
     ///
     /// Call it once after the screen has started. The two signs that it checks can
     /// also be true later, when that page is open on purpose.
@@ -93,7 +118,7 @@ impl Screen {
     /// # Errors
     ///
     /// Fails when the screen does not answer, or does not open the page.
-    pub fn open_home_if_dark(&mut self) -> Result<bool, LinkError> {
+    pub fn open_first_if_dark(&mut self, first: u8) -> Result<bool, LinkError> {
         let stuck = match self.read(screen::PAGE, 1)?[..] {
             [WAITING] => {
                 self.read(screen::ANIMATION, 1)? == [screen::NOT_STARTED]
@@ -107,12 +132,12 @@ impl Screen {
             return Ok(false);
         }
         // Our own pages wait for the first one before they show their buttons.
-        for request in [screen::mark_as_started(), screen::open_page(HOME)] {
+        for request in [screen::mark_as_started(), screen::open_page(first)] {
             self.send(&request)?;
             sleep(PAGE_WAIT);
         }
-        if self.read(screen::PAGE, 1)? != [u16::from(HOME)] {
-            return Err(LinkError::NoAnswer("opening the Home page".into()));
+        if self.read(screen::PAGE, 1)? != [u16::from(first)] {
+            return Err(LinkError::NoAnswer("opening its first page".into()));
         }
         Ok(true)
     }
@@ -300,7 +325,9 @@ mod tests {
                 other => panic!("nobody should ask for {other:x?}"),
             };
             if request[3] == 0x10 {
-                assert!([screen::mark_as_started(), screen::open_page(HOME)].contains(&request.to_vec()));
+                assert!(
+                    [screen::mark_as_started(), screen::open_page(screen::HOME)].contains(&request.to_vec())
+                );
                 *value = if obeys { request[7] } else { *value };
                 continue;
             }
@@ -336,7 +363,7 @@ mod tests {
                 ours.set_timeout(Duration::from_secs(2)).unwrap();
                 let screen = std::thread::spawn(move || pretend(theirs, page, values, obeys));
                 let mut link = Screen(ours);
-                let result = link.open_home_if_dark().ok();
+                let result = link.open_first_if_dark(screen::HOME).ok();
                 drop(link);
                 assert_eq!((result, screen.join().unwrap()), expected);
             })

@@ -66,10 +66,12 @@ the digits type into the focused window. The L99 has no numpad of its own.
 - The screen accepts load and weather figures only while this page (19) is
   open. At other times the keyboard acknowledges an update, but the screen's
   copy does not change.
-- Opening the page shows placeholders: 27 degrees and 100%.
-- The keyboard appears to pass on only figures that changed since the last
-  update. Load soon replaces its placeholder, but steady weather did not. The
-  service therefore varies the weather by one for a moment every 20 seconds.
+- The screen starts with placeholders: 27 degrees and 100% for the rest. Figures that it
+  got stay until it restarts, for example when the keyboard has slept.
+- The keyboard passes on only figures that changed since the last update, also after
+  the screen has restarted. On 2026-12-28 a steady graphics load of 0% still showed as
+  100%. The service therefore varies all figures by one for a moment: with every update in
+  the first 30 seconds, and every 20 seconds later on.
 - Screen memory words: `0x0103` temperature, `0x0104` humidity, `0x0106`
   processor load, `0x0108` graphics load.
 - With updates every 5 seconds over 2.4G, the keyboard was still awake after 7
@@ -227,6 +229,32 @@ is also the place in the screen's memory.
   now, which the keyboard ignores.
 - One key for both ways was not enough. On 2026-12-27 a press got lost while the keyboard
   went from 2.4G to wired mode, and after that everything was the wrong way round.
+- Animations have a table of their own: the header has its place at `0x28` and its length
+  at `0x2C`, 3 in AULA's file. An entry is the place of a list and its number of pictures,
+  each described in 16 bytes: place, zero, width, height, size and format. In the emulator
+  the table can be moved and made longer. The pictures can be compressed like backgrounds.
+  With 256 colours for every 40 rows, a full one takes 160 KB instead of 307.
+- In the emulator, uncompressed backgrounds come out garbled. AULA's are all compressed or
+  a single colour. Sliders read a shortened picture with the wrong row length, which only
+  a single colour hides.
+- Formats of the clock (type 6): 1 is year, month and day, 2 year and month, 3 month and day,
+  4 the time with seconds, 5 without, 6 minutes and seconds, 7 the weekday, 8 date and time.
+- `0x0101` is the weather: 0 clear, 1 partly cloudy, 2 cloudy, 3 rain, 4 storm, 5 snow.
+  AULA's pages do not show it. Not yet checked on the L99.
+- Before it sleeps on 2.4G, the keyboard tells the screen `61 00 01 00 00`, and 0.3 seconds
+  later it turns the screen's power off (read in keyboard firmware 1.06). In wired mode it
+  sleeps only when the computer does. Every packet from the dongle and every touch of the
+  screen starts the time until then again.
+- Variable `0x7001` is the backlight, 0 to 63. In the emulator it acts at once, as the pulse
+  width of a timer: 8 for each step, but 500 of 500 at 63. A page change did not store it.
+- **Three pages have pictures that the program puts there itself.** Page 25 always plays the
+  uploaded animation, whatever its own list says, and page 20 always shows the uploaded
+  photo. With the uploaded background chosen in the settings (variable `0xAB` is 4), it
+  covers the Home pages 1 and 3. Found in the emulator on 2026-12-28.
+- **Page 28 is dark:** the program switches the light off while it is open, whatever it
+  shows. Seen on the L99 on 2026-12-28, and in the emulator on no other page.
+- While page 19 is open, the keyboard passes on every value of the weather, also those
+  that AULA does not use.
 - The tiles on the Home page are a single picture. The screen can also draw that
   one on pages of our own, says ElliottSancrant, so it has to move.
 

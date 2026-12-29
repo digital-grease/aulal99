@@ -5,8 +5,10 @@
 
 mod buttons;
 pub mod config;
+mod dim;
 mod live;
 mod presence;
+mod scenes;
 mod sound;
 mod start;
 mod taps;
@@ -14,7 +16,7 @@ mod tray;
 pub mod weather;
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, sleep};
@@ -24,11 +26,13 @@ use anyhow::{Result, bail, ensure};
 use l99_link::{Cable, Keyboard, LinkError, Screen, screen_connection};
 use l99_proto::change::{Change, Stats};
 use l99_proto::music::{BANDS, Frame, Lights};
-use l99_proto::resource::FREE_PAGES;
+use l99_proto::resource::{FREE_PAGES, NUMPAD};
+use l99_proto::screen::{BRIGHTNESS, HOME, PAGE};
 
 use crate::edit;
-use crate::layout::Layout;
+use crate::layout::{Layout, Scenes};
 use config::{Config, Music};
+use dim::Dimmer;
 use sound::{Bars, Sound};
 pub use taps::is_installed as helper_is_installed;
 use taps::{Tap, Taps};
@@ -40,6 +44,13 @@ const SCREEN_CHECK: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(15);
 /// How often the weather is sent again as if it had changed.
 const NUDGE: Duration = Duration::from_secs(20);
+/// How long every figure is refreshed after the screen may have started anew. That
+/// has to outlast its start animation.
+const FRESH: Duration = Duration::from_secs(30);
+/// The same for the weather's icon at other times, where a change is easier to see.
+const NUDGE_ALL: Duration = Duration::from_mins(5);
+/// When the keyboard sleeps, unless its settings are known.
+const SLEEPS_AFTER: Duration = Duration::from_mins(5);
 /// Long enough for the keyboard to pass one update on before the next.
 const NUDGE_GAP: Duration = Duration::from_millis(300);
 /// How long the computer goes unused before wireless updates pause.
@@ -73,6 +84,8 @@ struct Shared {
     battery: Mutex<Option<(u8, Instant)>>,
     /// The keyboard did not answer the last time.
     silent: AtomicBool,
+    /// The screen has started anew, so it has forgotten all figures.
+    screen_new: AtomicBool,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
     /// Until then, the keyboard is following music.
@@ -93,12 +106,17 @@ impl Shared {
 impl Shared {
     /// Taps mean something else when the settings or the pages change.
     fn update_taps(&self) {
-        let signals = lock(&self.layout).as_ref().map(|layout| layout.signals);
+        let layout = lock(&self.layout).as_ref().map(|layout| (layout.signals, layout.scenes.is_some()));
         let (times, numpad) = {
             let config = lock(&self.config);
             (config.taps.clone(), config.buttons.keys().copied().collect())
         };
-        self.taps.update(times, signals, numpad);
+        let (signals, first) = layout.unzip();
+        self.taps.update(times, signals, first.unwrap_or(false), numpad);
+    }
+
+    fn scenes(&self) -> Option<Scenes> {
+        lock(&self.layout).as_ref()?.scenes.clone()
     }
 }
 
@@ -134,7 +152,7 @@ pub fn run() -> Result<()> {
     say!("Running. Settings: {}", path.display());
 
     let mut live = LiveFeed::default();
-    let mut screen = ScreenWatch::default();
+    let mut screen = ScreenWatch { dimmer: Dimmer::new(noted_brightness()), ..ScreenWatch::default() };
     let modified = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
     let mut seen: [Option<SystemTime>; 2] = [modified(&path), modified(&page)];
     while !stop.load(Ordering::Relaxed) {
@@ -155,6 +173,9 @@ pub fn run() -> Result<()> {
         screen.update(&shared, live.silent);
         sleep(TICK);
     }
+    if screen_connection().is_some() {
+        screen.dimmer.undo(&mut Backlight);
+    }
     Ok(())
 }
 
@@ -165,37 +186,89 @@ struct ScreenWatch {
     starts: start::Starts,
     watch: start::Watch,
     due: Option<Instant>,
+    stage: scenes::Stage,
+    dimmer: Dimmer,
     /// Since when nobody uses the computer, and when the keyboard sleeps.
     unused: Option<(Instant, Option<Duration>)>,
 }
 
 impl ScreenWatch {
     fn update(&mut self, shared: &Shared, silent: bool) {
-        if self.due.is_some_and(|due| Instant::now() < due) {
+        // A tap is as good as input, but the desktop does not hear of it.
+        let away =
+            shared.away.load(Ordering::Relaxed) && shared.taps.last().is_none_or(|tap| tap.elapsed() >= AWAY);
+        // Somebody who is back should not have to wait.
+        let back = self.unused.is_some() && !away;
+        if self.due.is_some_and(|due| Instant::now() < due) && !back {
             return;
         }
         self.due = Some(Instant::now() + SCREEN_CHECK);
         let cable = screen_connection();
-        let opened_home = self.starts.look_now(cable.as_deref(), Instant::now()) && open_home_if_dark();
+        let scenes = shared.scenes();
+        let first = scenes.as_ref().map_or(HOME, |scenes| scenes.main);
+        let slow = scenes.is_some();
+        let opened =
+            self.starts.look_now(cable.as_deref(), slow, Instant::now()) && open_first_if_dark(first);
+        self.unused = away.then(|| self.unused.unwrap_or_else(|| (Instant::now(), edit::sleeps_after())));
+        let unused = self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY);
+        let dim = lock(&shared.config).dim;
+        self.dimmer.update(dim, unused, cable.is_some(), &mut Backlight);
         if lock(&shared.layout).is_none() {
             return;
         }
-        self.unused = if shared.away.load(Ordering::Relaxed) {
-            self.unused.or_else(|| Some((Instant::now(), edit::sleeps_after())))
-        } else {
-            None
-        };
-        let now = start::Moment {
-            cable,
-            silent,
-            unused: self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY),
-            sleeps_after: self.unused.and_then(|(_, after)| after),
-        };
-        if (self.watch.turned_off(now) || opened_home) && shared.taps.at_home() {
-            say!("The keyboard's screen started anew, so its Numpad types digits again");
+        if let Some(scenes) = scenes {
+            self.play(&scenes, cable.is_some());
+        }
+        let now =
+            start::Moment { cable, silent, unused, sleeps_after: self.unused.and_then(|(_, after)| after) };
+        if self.watch.turned_off(now) || opened {
+            shared.screen_new.store(true, Ordering::Relaxed);
+            if shared.taps.at_first() {
+                say!("The keyboard's screen started anew, so it shows its first page again");
+            }
         }
         if let Some(asked) = shared.taps.is_unsure(Instant::now()) {
             ask_for_page(shared, asked);
+        }
+    }
+}
+
+/// The light of the real screen.
+struct Backlight;
+
+impl dim::Light for Backlight {
+    fn get(&mut self) -> Option<u8> {
+        let words = Screen::open().and_then(|mut screen| screen.read(BRIGHTNESS, 1)).ok()?;
+        u8::try_from(*words.first()?).ok()
+    }
+
+    fn set(&mut self, brightness: u8) -> bool {
+        let result = Screen::open().and_then(|mut screen| screen.set_brightness(brightness));
+        result.inspect_err(|e| eprintln!("Cannot change the screen's brightness: {e}")).is_ok()
+    }
+}
+
+/// Where the brightness from before is noted while the screen is dim.
+fn noted_brightness() -> Option<PathBuf> {
+    Some(edit::data_dir().ok()?.join("dimmed"))
+}
+
+impl ScreenWatch {
+    /// Opens the scene for sleeping or for waking when it is time.
+    fn play(&mut self, scenes: &Scenes, cable: bool) {
+        let usual = self.unused.and_then(|(_, after)| after).unwrap_or(SLEEPS_AFTER);
+        let moment = scenes::Moment {
+            now: Instant::now(),
+            away: self.unused.is_some(),
+            unused: self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY),
+            sleeps_after: scenes.minutes.map_or(usual, |minutes| Duration::from_mins(minutes.into())),
+            cable,
+        };
+        let page = || Screen::open().and_then(|mut screen| screen.read(PAGE, 1)).ok()?.first().copied();
+        let Some(page) = self.stage.next(scenes, moment, page) else { return };
+        match Screen::open().and_then(|mut screen| screen.open_page(page)) {
+            Ok(()) => say!("Opened page {page} of the keyboard's screen"),
+            Err(e) => eprintln!("Cannot open page {page} of the keyboard's screen: {e}"),
         }
     }
 }
@@ -204,7 +277,9 @@ impl ScreenWatch {
 fn ask_for_page(shared: &Shared, asked: usize) {
     match Screen::open().and_then(|mut screen| screen.page()) {
         Ok(Some(page)) => {
-            let ours = FREE_PAGES.contains(&page.into());
+            let page = usize::from(page);
+            // With scenes, only the Numpad is AULA's.
+            let ours = if shared.scenes().is_some() { page != NUMPAD } else { FREE_PAGES.contains(&page) };
             if shared.taps.learn(asked, ours) {
                 say!("The screen shows {}", if ours { "one of our pages" } else { "one of AULA's pages" });
             }
@@ -214,11 +289,11 @@ fn ask_for_page(shared: &Shared, asked: usize) {
     }
 }
 
-/// Returns whether the screen was dark and shows its Home page now.
-fn open_home_if_dark() -> bool {
-    match Screen::open().and_then(|mut screen| screen.open_home_if_dark()) {
+/// Returns whether the screen was dark and shows its first page now.
+fn open_first_if_dark(first: u8) -> bool {
+    match Screen::open().and_then(|mut screen| screen.open_first_if_dark(first)) {
         Ok(true) => {
-            say!("The keyboard's screen had stayed dark after its start. Opened its Home page");
+            say!("The keyboard's screen had stayed dark after its start. Opened its first page");
             true
         }
         // It is gone again, or in update mode.
@@ -416,6 +491,9 @@ struct LiveFeed {
     due: Option<Instant>,
     sent: Option<Instant>,
     nudge_due: Option<Instant>,
+    nudge_all_due: Option<Instant>,
+    /// Until then, the screen may lack some figures.
+    fresh_until: Option<Instant>,
     /// The last problem, so that it is reported once and not every time.
     problem: Option<String>,
     /// The keyboard did not answer the last time.
@@ -431,7 +509,7 @@ impl LiveFeed {
         }
         if in_music(shared) {
             if self.sent.is_none_or(|sent| sent.elapsed() > LIVE_DURING_MUSIC) {
-                *lock(&shared.queued) = self.measure(shared, true).into();
+                *lock(&shared.queued) = self.measure(shared, Nudge::Numbers).into();
                 self.sent = Some(Instant::now());
             }
             return;
@@ -469,22 +547,38 @@ impl LiveFeed {
     fn send(&mut self, shared: &Shared) -> Result<bool> {
         let Some(keyboard) = reach(shared)? else { return Ok(false) };
         shared.learn_battery(&keyboard);
-        let nudge = self.nudge_due.is_none_or(|due| Instant::now() >= due);
+        let now = Instant::now();
+        let due = |due: Option<Instant>| due.is_none_or(|due| now >= due);
+        // The screen starts anew when the keyboard wakes up.
+        let new = shared.screen_new.swap(false, Ordering::Relaxed);
+        if new || self.paused || self.silent || self.sent.is_none() {
+            self.fresh_until = Some(now + FRESH);
+        }
+        let nudge = if self.fresh_until.is_some_and(|until| now < until) || due(self.nudge_all_due) {
+            Nudge::All
+        } else if due(self.nudge_due) {
+            Nudge::Numbers
+        } else {
+            Nudge::Nothing
+        };
         for (index, stats) in self.measure(shared, nudge).into_iter().enumerate() {
             if index > 0 {
                 sleep(NUDGE_GAP);
             }
             keyboard.apply(&Change::Clock(edit::clock_now()?, Some(stats)))?;
         }
-        if nudge {
-            self.nudge_due = Some(Instant::now() + NUDGE);
+        if nudge != Nudge::Nothing {
+            self.nudge_due = Some(now + NUDGE);
+        }
+        if nudge == Nudge::All {
+            self.nudge_all_due = Some(now + NUDGE_ALL);
         }
         self.sent = Some(Instant::now());
         Ok(true)
     }
 
     /// The figures to send now, one after the other.
-    fn measure(&mut self, shared: &Shared, nudge: bool) -> Vec<Stats> {
+    fn measure(&mut self, shared: &Shared, nudge: Nudge) -> Vec<Stats> {
         let weather = *lock(&shared.weather);
         let stats = Stats {
             cpu: self.cpu.load(),
@@ -493,18 +587,32 @@ impl LiveFeed {
             humidity: weather.humidity,
             condition: weather.condition,
         };
-        // Opening the Real-time page fills it with placeholders, and the keyboard
-        // seems to pass on only what changed since the last update. Weather that
-        // stays the same would never replace the placeholder, so change it
-        // briefly now and then.
-        if nudge && weather != weather::Now::default() { vec![nudged(stats), stats] } else { vec![stats] }
+        // The screen starts with placeholders, and the keyboard passes on only what
+        // changed since the last update. What stays the same would never replace its
+        // placeholder, so change it briefly now and then.
+        let known = weather != weather::Now::default();
+        if nudge == Nudge::Nothing { vec![stats] } else { vec![nudged(stats, known, nudge), stats] }
     }
 }
 
-/// The same figures with slightly different weather.
-fn nudged(stats: Stats) -> Stats {
+/// Which figures to change for a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Nudge {
+    Nothing,
+    Numbers,
+    /// The weather's icon too.
+    All,
+}
+
+/// Slightly different figures. The weather stays as it is if it is not known.
+fn nudged(stats: Stats, weather: bool, nudge: Nudge) -> Stats {
     let near = |value: u8| value.checked_sub(1).unwrap_or(1);
-    Stats { temperature: near(stats.temperature), humidity: near(stats.humidity), ..stats }
+    let stats = Stats { cpu: near(stats.cpu), gpu: near(stats.gpu), ..stats };
+    if !weather {
+        return stats;
+    }
+    let condition = if nudge == Nudge::All { near(stats.condition) } else { stats.condition };
+    Stats { temperature: near(stats.temperature), humidity: near(stats.humidity), condition, ..stats }
 }
 
 #[cfg(test)]
@@ -513,13 +621,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nudged_weather_always_differs_and_stays_in_range() {
-        for (temperature, humidity) in [(0, 0), (62, 18), (99, 100)] {
-            let stats = Stats { cpu: 5, gpu: 6, temperature, humidity, condition: 2 };
-            let near = nudged(stats);
-            assert!(near.temperature != temperature && near.temperature <= 99);
-            assert!(near.humidity != humidity && near.humidity <= 100);
-            assert_eq!((near.cpu, near.gpu, near.condition), (5, 6, 2));
+    fn nudged_figures_always_differ_and_stay_in_range() {
+        for (load, temperature, humidity, condition) in [(0, 0, 0, 0), (7, 62, 18, 3), (100, 99, 100, 5)] {
+            let stats = Stats { cpu: load, gpu: load, temperature, humidity, condition };
+            let all = nudged(stats, true, Nudge::All);
+            for (near, value, most) in [
+                (all.cpu, load, 100),
+                (all.gpu, load, 100),
+                (all.temperature, temperature, 99),
+                (all.humidity, humidity, 100),
+                (all.condition, condition, 5),
+            ] {
+                assert!(near != value && near <= most);
+            }
+            // The icon changes only when it has to, and unknown weather not at all.
+            assert_eq!(nudged(stats, true, Nudge::Numbers), Stats { condition, ..all });
+            let unknown = nudged(stats, false, Nudge::All);
+            assert_eq!(unknown, Stats { cpu: all.cpu, gpu: all.gpu, ..stats });
         }
     }
 
