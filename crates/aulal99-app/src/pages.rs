@@ -85,7 +85,8 @@ impl Kind {
             Some(Do::Run(command)) if command.starts_with(NIRI) => Self::Shortcut,
             Some(Do::Run(_)) => Self::Command,
             Some(Do::Open(_)) => Self::Address,
-            Some(Do::Kde { .. }) => Self::Shortcut,
+            // What Home Assistant does can only be changed in the file.
+            Some(Do::Kde { .. } | Do::Home(_)) => Self::Shortcut,
         }
     }
 }
@@ -225,6 +226,7 @@ impl App {
                         icon: None,
                         color: Paint([0x3D, 0x5A, 0xFE]),
                         action: None,
+                        twice: false,
                     };
                     editor.layout.pages[page].buttons.push(button);
                     editor.select(Some((page, editor.layout.pages[page].buttons.len() - 1)));

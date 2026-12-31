@@ -6,6 +6,7 @@
 mod buttons;
 pub mod config;
 mod dim;
+pub mod home;
 mod live;
 mod presence;
 mod scenes;
@@ -88,6 +89,8 @@ struct Shared {
     screen_new: AtomicBool,
     /// Nobody is using the computer.
     away: Arc<AtomicBool>,
+    /// What the buttons have switched in Home Assistant.
+    orders: home::Orders,
     /// Until then, the keyboard is following music.
     music_until: Mutex<Option<Instant>>,
     /// Updates to send between two frames of music, which hides them best.
@@ -306,21 +309,63 @@ fn open_first_if_dark(first: u8) -> bool {
 }
 
 fn perform_taps(shared: &Shared, taps: &mpsc::Receiver<Tap>) {
+    let mut second = Second::default();
     for tap in taps {
-        let task = match tap {
-            Tap::Numpad(button) => lock(&shared.config).buttons.get(&button).cloned(),
+        let (task, twice, label) = match tap {
+            Tap::Numpad(button) => (lock(&shared.config).buttons.get(&button).cloned(), false, None),
             Tap::Page(index) => lock(&shared.layout)
                 .as_ref()
                 .and_then(|layout| layout.buttons().nth(index))
-                .and_then(|button| button.action.clone()),
+                .map_or((None, false, None), |button| {
+                    (button.action.clone(), button.twice, Some(button.label.clone()))
+                }),
         };
         let Some(task) = task else {
             say!("{tap} has no action");
             continue;
         };
+        if !second.is_enough(tap, twice, Instant::now()) {
+            say!("{tap}: waiting for a second tap");
+            let text = format!("Tap {} once more to do it.", label.unwrap_or_else(|| tap.to_string()));
+            let time = i32::try_from(SECOND.as_millis()).unwrap_or(-1);
+            if let Err(e) = zbus::block_on(tray::notify("input-touchpad", &text, time)) {
+                eprintln!("{tap}: {e:#}");
+            }
+            continue;
+        }
         say!("{tap}: {task}");
-        if let Err(e) = buttons::perform(&task) {
+        let home = lock(&shared.config).home.clone();
+        if let Err(e) = buttons::perform(&task, home.as_ref(), &shared.orders) {
             eprintln!("{tap}: {e:#}");
+        }
+    }
+}
+
+/// How long the second tap may take.
+const SECOND: Duration = Duration::from_secs(4);
+/// The finger of the first tap is still there.
+const FIRST: Duration = Duration::from_millis(250);
+
+/// Lets some buttons act only when they are tapped twice, because a swipe can hit one.
+#[derive(Default)]
+struct Second(Option<(Tap, Instant)>);
+
+impl Second {
+    fn is_enough(&mut self, tap: Tap, twice: bool, now: Instant) -> bool {
+        if !twice {
+            self.0 = None;
+            return true;
+        }
+        match self.0 {
+            Some((first, at)) if first == tap && now < at + FIRST => false,
+            Some((first, at)) if first == tap && now < at + SECOND => {
+                self.0 = None;
+                true
+            }
+            _ => {
+                self.0 = Some((tap, now));
+                false
+            }
         }
     }
 }
@@ -619,6 +664,19 @@ fn nudged(stats: Stats, weather: bool, nudge: Nudge) -> Stats {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn some_buttons_need_two_taps() {
+        let (start, mut second) = (Instant::now(), Second::default());
+        let mut tap =
+            |index, ms, twice| second.is_enough(Tap::Page(index), twice, start + Duration::from_millis(ms));
+        assert!(tap(1, 0, false) && tap(1, 10, false));
+        // The second one counts, unless it bounces, comes too late or is on another button.
+        assert_eq!([tap(3, 100, true), tap(3, 200, true), tap(3, 900, true)], [false, false, true]);
+        assert_eq!([tap(3, 1_200, true), tap(3, 5_300, true), tap(3, 6_000, true)], [false, false, true]);
+        assert_eq!([tap(3, 7_000, true), tap(4, 8_000, true), tap(3, 9_000, true)], [false; 3]);
+        assert!(tap(1, 9_500, false) && !tap(3, 10_000, true), "another one in between");
+    }
 
     #[test]
     fn nudged_figures_always_differ_and_stay_in_range() {

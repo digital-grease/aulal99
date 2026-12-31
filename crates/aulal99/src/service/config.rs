@@ -18,6 +18,8 @@ use l99_proto::music::{self, COLORS};
 use l99_proto::screen::BRIGHTEST;
 use serde::{Deserialize, Serialize};
 
+use super::home::{Deed, Home};
+
 /// The whole file. Weather, music and buttons are off until they are set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -32,6 +34,9 @@ pub struct Config {
     /// Dims the keyboard's screen while nobody uses the computer. Needs the cable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dim: Option<Dim>,
+    /// For buttons that do something there.
+    #[serde(rename = "home-assistant", skip_serializing_if = "Option::is_none")]
+    pub home: Option<Home>,
     pub taps: Times,
     /// Actions for the keys on the screen's numpad.
     pub buttons: BTreeMap<Button, Task>,
@@ -45,6 +50,7 @@ impl Default for Config {
             weather: None,
             music: None,
             dim: None,
+            home: None,
             taps: Times::default(),
             buttons: BTreeMap::new(),
         }
@@ -265,6 +271,8 @@ pub enum Task {
     Open(String),
     /// Triggers a KDE shortcut, by component and action name.
     Kde { component: String, action: String },
+    /// Does something in Home Assistant.
+    Home(Deed),
 }
 
 impl FromStr for Task {
@@ -280,9 +288,10 @@ impl FromStr for Task {
                 }
                 _ => Err("write a KDE shortcut as kde:COMPONENT/ACTION, such as kde:kwin/Overview".into()),
             },
-            _ => {
-                Err(format!("unknown action {text:?}; use run:COMMAND, open:ADDRESS or kde:COMPONENT/ACTION"))
-            }
+            Some(("ha", deed)) => deed.parse().map(Self::Home),
+            _ => Err(format!(
+                "unknown action {text:?}; use run:COMMAND, open:ADDRESS, ha:ACTION ENTITY or kde:COMPONENT/ACTION"
+            )),
         }
     }
 }
@@ -299,6 +308,7 @@ impl fmt::Display for Task {
             Self::Run(command) => write!(f, "run:{command}"),
             Self::Open(target) => write!(f, "open:{target}"),
             Self::Kde { component, action } => write!(f, "kde:{component}/{action}"),
+            Self::Home(deed) => write!(f, "ha:{deed}"),
         }
     }
 }
@@ -338,6 +348,7 @@ impl Config {
         }
         config.taps.check().with_context(|| format!("in {}", path.display()))?;
         config.dim.map_or(Ok(()), Dim::check).with_context(|| format!("in {}", path.display()))?;
+        config.home.as_ref().map_or(Ok(()), Home::check).with_context(|| format!("in {}", path.display()))?;
         Ok(config)
     }
 

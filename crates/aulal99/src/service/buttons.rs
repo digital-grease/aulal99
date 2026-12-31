@@ -9,16 +9,20 @@ use anyhow::{Context, Result, ensure};
 use zbus::Connection;
 
 use super::config::Task;
+use super::home::{Home, Orders};
 
 const KDE: &str = "org.kde.kglobalaccel";
 const COMPONENT_INTERFACE: &str = "org.kde.kglobalaccel.Component";
 
 /// Runs a button's action.
-pub fn perform(task: &Task) -> Result<()> {
+pub fn perform(task: &Task, home: Option<&Home>, orders: &Orders) -> Result<()> {
     match task {
         Task::Run(command) => launch(&["sh", "-c", command]),
         Task::Open(target) => launch(&["xdg-open", target]),
         Task::Kde { component, action } => zbus::block_on(trigger(component, action)),
+        Task::Home(deed) => {
+            home.context("there is no [home-assistant] in service.toml")?.perform(deed, orders)
+        }
     }
 }
 

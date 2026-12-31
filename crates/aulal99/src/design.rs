@@ -436,8 +436,13 @@ mod tests {
     #[test]
     fn text_cannot_break_the_drawing() {
         let painter = Painter::new();
-        let button =
-            |label: &str| PageButton { label: label.into(), icon: None, color: TILE_COLOR, action: None };
+        let button = |label: &str| PageButton {
+            label: label.into(),
+            icon: None,
+            color: TILE_COLOR,
+            action: None,
+            twice: false,
+        };
         let buttons = vec![button("a < b && c"), button("\u{1b}\n")];
         let page = Page { title: "<&'\"]]>".into(), buttons };
         painter.tile(&page.title).unwrap();

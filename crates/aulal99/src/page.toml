@@ -8,6 +8,8 @@
 #         that end in -symbolic are drawn in white.
 # action  run:COMMAND, open:ADDRESS, or on KDE Plasma kde:COMPONENT/ACTION, such as
 #         kde:kwin/Overview. On niri, run:niri msg action toggle-overview does the same.
+#         ha:ACTION ENTITY does something in Home Assistant, see the README.
+# twice   true if only a second tap within 4 seconds should do it.
 
 # Swiping in from the right edge of the Home page leads to your first page, and
 # from there to the second. These pages of AULA's are on the other side of the Home

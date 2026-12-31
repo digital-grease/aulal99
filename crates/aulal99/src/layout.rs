@@ -170,6 +170,9 @@ pub struct PageButton {
     pub color: Color,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Task>,
+    /// Only a second tap within a few seconds does it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub twice: bool,
 }
 
 const fn edge() -> usize {
@@ -266,7 +269,7 @@ mod tests {
     #[test]
     fn only_the_label_is_required() {
         let layout: Layout = "[[page]]\ntitle = 'x'\n[[page.button]]\nlabel = 'y'\n".parse().unwrap();
-        let button = PageButton { label: "y".into(), icon: None, color: blue(), action: None };
+        let button = PageButton { label: "y".into(), icon: None, color: blue(), action: None, twice: false };
         assert_eq!(
             (layout.left, layout.pages),
             (vec![], vec![Page { title: "x".into(), buttons: vec![button] }])

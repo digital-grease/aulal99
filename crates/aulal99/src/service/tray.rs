@@ -198,10 +198,15 @@ fn look(shared: &Shared, asked: &mut Option<Instant>) -> State {
 }
 
 async fn warn(battery: u8) -> Result<()> {
-    let bus = zbus::Connection::session().await?;
     let text = format!("The keyboard's battery is at {battery}%. Plug the cable in to charge it.");
+    notify("battery-low", &text, -1).await
+}
+
+/// Shows a notification, for so many milliseconds or as long as the desktop likes.
+pub async fn notify(icon: &str, text: &str, time: i32) -> Result<()> {
+    let bus = zbus::Connection::session().await?;
     let (actions, hints) = (Vec::<&str>::new(), HashMap::<&str, zbus::Variant<'_>>::new());
-    let message = (NAME, 0_u32, "battery-low", NAME, text, actions, hints, -1_i32);
+    let message = (NAME, 0_u32, icon, NAME, text, actions, hints, time);
     let service = "org.freedesktop.Notifications";
     bus.call_method(Some(service), "/org/freedesktop/Notifications", Some(service), "Notify", &message)
         .await

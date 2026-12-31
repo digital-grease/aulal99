@@ -230,6 +230,37 @@ aulal99 button set 9 kde:kwin/Overview     # on KDE Plasma
 aulal99 button remove 9
 ```
 
+## Home Assistant
+
+Buttons can do something in Home Assistant, on the Numpad and on your own pages. `switch`
+turns everything off if anything is on, and otherwise everything on. A light that did not
+follow the last tap, such as one without power, does not count until it changes again. All
+other actions are Home Assistant's own:
+
+```sh
+aulal99 button set 1 "ha:switch light.desk,light.shelf"
+aulal99 button set 2 "ha:automation.trigger automation.good_night"
+```
+
+Tell the service where it is, in `service.toml`:
+
+```toml
+[home-assistant]
+url = "https://homeassistant.local:8123"
+```
+
+It also needs a long-lived access token, which you create in Home Assistant under your
+profile, Security. Put it into `~/.config/aulal99/home-assistant.token`. Only you may be able
+to read that file, or the service refuses it:
+
+```sh
+install -m 600 /dev/null ~/.config/aulal99/home-assistant.token
+nano ~/.config/aulal99/home-assistant.token
+```
+
+On your own pages, a button with `twice = true` waits for a second tap within 4 seconds. That
+is for those that should never be hit by accident.
+
 ## Pictures on the touchscreen
 
 ```sh
