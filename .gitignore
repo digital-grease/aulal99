@@ -1,7 +1,5 @@
 /target/
 *.swp
-.devloop/
-CLAUDE.md
 # AULA's files are never committed.
 *.exe
 UartTFT-II_Flash*.bin

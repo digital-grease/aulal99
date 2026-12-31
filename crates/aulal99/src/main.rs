@@ -99,7 +99,7 @@ enum Command {
     /// The background service listens to what this computer plays. The sound is
     /// only measured, never stored.
     Music {
-        /// Where the bars on the keys start, or only the screen, or off.
+        /// Where the bars on the keys start, or only the screen, or off and on.
         mode: MusicMode,
         /// Colours of the bars on the keys, such as rainbow or red.
         #[arg(long)]
@@ -197,6 +197,8 @@ enum MusicMode {
     Screen,
     /// Do not follow the music.
     Off,
+    /// Off if it is on, and otherwise on again as it was. Made for a button.
+    Toggle,
 }
 
 #[derive(Args)]
@@ -461,16 +463,24 @@ fn weather(place: &str, fahrenheit: bool) -> Result<()> {
 
 fn music(mode: MusicMode, colors: Option<ColorSet>) -> Result<()> {
     Config::edit(|config| {
-        let colors = colors.or(config.music.map(|music| music.colors)).unwrap_or_default();
-        let lights = match mode {
-            MusicMode::Up => Some(Lights::Up),
-            MusicMode::Down => Some(Lights::Down),
-            MusicMode::Screen => Some(Lights::Off),
-            MusicMode::Off => None,
-        };
-        config.music = lights.map(|lights| Music { lights, colors });
+        let music = changed_music(config.music.unwrap_or_default(), mode, colors);
+        if matches!(mode, MusicMode::Toggle) {
+            say!("Following the music is {}", if music.enabled { "on" } else { "off" });
+        }
+        config.music = Some(music);
         Ok(())
     })
+}
+
+fn changed_music(old: Music, mode: MusicMode, colors: Option<ColorSet>) -> Music {
+    let (enabled, lights) = match mode {
+        MusicMode::Up => (true, Lights::Up),
+        MusicMode::Down => (true, Lights::Down),
+        MusicMode::Screen => (true, Lights::Off),
+        MusicMode::Off => (false, old.lights),
+        MusicMode::Toggle => (!old.enabled, old.lights),
+    };
+    Music { enabled, lights, colors: colors.unwrap_or(old.colors) }
 }
 
 fn status() {
@@ -506,6 +516,20 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn music_comes_back_as_it_was() {
+        let colors = "amber".parse().unwrap();
+        let on = changed_music(Music::default(), MusicMode::Down, Some(colors));
+        assert_eq!(on, Music { enabled: true, lights: Lights::Down, colors });
+        for off in [MusicMode::Off, MusicMode::Toggle] {
+            let off = changed_music(on, off, None);
+            assert_eq!(off, Music { enabled: false, ..on });
+            assert_eq!(changed_music(off, MusicMode::Toggle, None), on);
+        }
+        // Without any settings, too.
+        assert!(changed_music(Music::default(), MusicMode::Toggle, None).enabled);
     }
 
     #[test]

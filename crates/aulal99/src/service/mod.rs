@@ -430,7 +430,7 @@ fn reach(shared: &Shared) -> Result<Option<Keyboard>, LinkError> {
 fn follow_music(shared: &Shared) {
     let mut problem = None;
     loop {
-        let music = lock(&shared.config).music;
+        let music = lock(&shared.config).followed();
         if let Some(music) = music {
             let result = listen_to_music(shared, music);
             let new = result.err().map(|e| format!("Music: {e:#}"));
@@ -456,7 +456,7 @@ fn in_music(shared: &Shared) -> bool {
 fn listen_to_music(shared: &Shared, music: Music) -> Result<()> {
     let sound = Sound::listen(None)?;
     let mut bars = Bars::new();
-    while lock(&shared.config).music == Some(music) {
+    while lock(&shared.config).followed() == Some(music) {
         ensure!(!sound.ended(), "pw-record stopped");
         if sound.playing()
             && let Some(keyboard) = reach(shared)?
@@ -511,7 +511,7 @@ fn show_music(
             ensure!(!wireless, LinkError::Asleep);
             bail!("the keyboard keeps refusing");
         }
-        let changed = lock(&shared.config).music.map(Music::lights) != Some(lights);
+        let changed = lock(&shared.config).followed().map(Music::lights) != Some(lights);
         let keep_awake = !wireless || !shared.away.load(Ordering::Relaxed);
         if changed || !keep_awake {
             // The keyboard shows the last frame for a while, so leave it empty.
@@ -705,7 +705,7 @@ mod tests {
     #[test]
     #[ignore = "needs PipeWire, the output described above, and the keyboard"]
     fn the_keys_follow_the_sound_and_stop_soon_after_it() {
-        let music = Music { lights: config::Lights::Up, colors: config::ColorSet::default() };
+        let music = Music { enabled: true, ..Music::default() };
         let shared = Shared::default();
         lock(&shared.config).music = Some(music);
         let sound = Sound::listen(Some("aulal99-test")).unwrap();

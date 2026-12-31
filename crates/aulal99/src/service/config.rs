@@ -87,9 +87,22 @@ pub struct Weather {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Music {
+    /// When this is off, the rest is only kept for the next time.
+    #[serde(default = "on", skip_serializing_if = "Clone::clone")]
+    pub enabled: bool,
     pub lights: Lights,
     #[serde(default)]
     pub colors: ColorSet,
+}
+
+const fn on() -> bool {
+    true
+}
+
+impl Default for Music {
+    fn default() -> Self {
+        Self { enabled: false, lights: Lights::Up, colors: ColorSet::default() }
+    }
 }
 
 /// When to dim the screen, and how much.
@@ -333,6 +346,11 @@ macro_rules! text_form {
 text_form!(Button, Task, ColorSet);
 
 impl Config {
+    /// How to follow the music, if that is on.
+    pub fn followed(&self) -> Option<Music> {
+        self.music.filter(|music| music.enabled)
+    }
+
     pub fn path() -> Result<PathBuf> {
         Ok(crate::edit::config_dir()?.join("service.toml"))
     }
@@ -380,9 +398,19 @@ mod tests {
                     enter = \"kde:kwin/Window Close\"\n";
         let config: Config = toml::from_str(text).unwrap();
         assert!(config.live.enabled && config.tray);
-        assert_eq!(config.music.unwrap().lights(), music::Lights::Down(COLORS[7]));
+        assert_eq!(config.followed().unwrap().lights(), music::Lights::Down(COLORS[7]));
         assert_eq!(config.buttons[&"+".parse().unwrap()], Task::Open("https://example.com/a:b".into()));
         assert_eq!(toml::from_str::<Config>(&toml::to_string(&config).unwrap()).unwrap(), config);
+    }
+
+    #[test]
+    fn music_that_is_off_keeps_its_colours() {
+        let text = "[music]\nenabled = false\nlights = \"down\"\ncolors = \"amber\"\n";
+        let mut config: Config = toml::from_str(text).unwrap();
+        assert!(config.followed().is_none() && toml::to_string(&config).unwrap().contains(text));
+        config.music.as_mut().unwrap().enabled = true;
+        assert_eq!(config.followed().unwrap().lights(), music::Lights::Down(COLORS[7]));
+        assert!(!toml::to_string(&config).unwrap().contains("enabled = false"));
     }
 
     #[test]

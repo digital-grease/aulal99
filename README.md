@@ -143,7 +143,9 @@ aulal99 music up --colors rainbow
   ```
 - Music moves the bars on the screen's Play page and, with `up` or `down`, the
   key lights. With `screen` the keys stay dark while music plays. `off` stops it
-  all. It needs PipeWire. The sound is measured in memory and never stored.
+  all, and `toggle` stops it or brings it back as it was. That is meant for a button,
+  with the action `run:aulal99 music toggle`. It needs PipeWire. The sound is measured
+  in memory and never stored.
   During music, the Real-time page is updated only every 30 seconds. The usual
   lighting returns about 6 seconds after the music ends.
 - An icon in the system tray, if your desktop has one, tells the battery level and opens the app. At 20% and at

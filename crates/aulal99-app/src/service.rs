@@ -125,8 +125,9 @@ impl App {
             Message::NoWeather => (config.weather, service.place) = (None, String::new()),
             Message::Fahrenheit(on) => _ = config.weather.as_mut().map(|weather| weather.fahrenheit = on),
             Message::Music(lights) => {
-                let colors = config.music.map(|music| music.colors).unwrap_or_default();
-                config.music = lights.map(|lights| Music { lights, colors });
+                let old = config.music.unwrap_or_default();
+                config.music =
+                    Some(Music { enabled: lights.is_some(), lights: lights.unwrap_or(old.lights), ..old });
             }
             Message::Colors(colors) => _ = config.music.as_mut().map(|music| music.colors = colors),
             Message::Times(times) => {
@@ -189,7 +190,7 @@ impl App {
         .spacing(10)
         .align_y(Center);
         let shown = weather.map_or("No weather is shown.", |weather| weather.place.as_str());
-        let lights = config.music.map(|music| music.lights);
+        let lights = config.followed().map(|music| music.lights);
         let modes = [
             (Some(Lights::Up), "Up from the bottom"),
             (Some(Lights::Down), "Down from the top"),
@@ -204,7 +205,7 @@ impl App {
                 .into()
         });
         let sets: Vec<ColorSet> = COLORS.iter().filter_map(|colors| colors.name.parse().ok()).collect();
-        let colors = config.music.filter(|music| music.lights != Lights::Off).map(|music| {
+        let colors = config.followed().filter(|music| music.lights != Lights::Off).map(|music| {
             style::labelled(
                 "Colours",
                 pick_list(sets, Some(music.colors), Message::Colors).text_size(14).padding(9).width(180),
