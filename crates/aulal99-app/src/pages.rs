@@ -3,6 +3,8 @@
 
 //! The editor for the touchscreen's own pages of buttons.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use aulal99::design::areas;
 use aulal99::layout::{KEYS, Known, Layout, Page, PageButton};
@@ -26,6 +28,8 @@ use crate::{App, Message as Main, Work, service, style};
 /// How large the pages are on the computer.
 const SCALE: f32 = 0.85;
 const APART: f32 = 24.0;
+/// How many pages are next to each other. We make no more, but others can.
+const ACROSS: usize = 2;
 /// How far the mouse moves before a click becomes a drag.
 const THRESHOLD: f32 = 6.0;
 /// The start of a command that opens an installed program.
@@ -42,7 +46,8 @@ pub struct Editor {
     pub layout: Layout,
     /// As it is on disk. Nothing if there is no such file yet.
     pub saved: Option<Layout>,
-    pub pictures: [Option<Handle>; FREE_PAGES.len()],
+    /// The drawn pages by number.
+    pub pictures: HashMap<usize, Handle>,
     pub problem: Option<String>,
     selected: Option<Place>,
     chooser: Option<Chooser>,
@@ -125,7 +130,7 @@ impl Editor {
         Ok(Self {
             layout,
             saved,
-            pictures: Default::default(),
+            pictures: HashMap::new(),
             problem: None,
             selected: Some((0, 0)),
             chooser: None,
@@ -146,6 +151,12 @@ impl Editor {
             Some(saved) => *saved != self.layout,
             None => Layout::example().ok().as_ref() != Some(&self.layout),
         }
+    }
+
+    /// The pages are finished, and only what their buttons do is up to us. In another order
+    /// they would do what belongs to their neighbours.
+    fn fixed(&self) -> bool {
+        self.layout.scenes.is_some()
     }
 
     fn button(&self) -> Option<&PageButton> {
@@ -249,7 +260,7 @@ impl App {
             Message::RemovePage(page) => {
                 if editor.layout.pages.len() > 1 {
                     editor.layout.pages.remove(page);
-                    editor.pictures = Default::default();
+                    editor.pictures.clear();
                     editor.select(Some((0, 0)));
                 }
             }
@@ -334,7 +345,7 @@ impl App {
             Message::Discard => {
                 if let Some(saved) = editor.saved.clone() {
                     editor.layout = saved;
-                    editor.pictures = Default::default();
+                    editor.pictures.clear();
                     editor.select(Some((0, 0)));
                 }
             }
@@ -411,7 +422,9 @@ impl App {
 
     pub fn view_pages(&self) -> Element<'_, Main> {
         let editor = &self.pages;
-        let left = column![self.view_canvas(), self.view_titles(), self.view_row()].spacing(16);
+        let (titles, row) =
+            if editor.fixed() { (None, None) } else { (Some(self.view_titles()), Some(self.view_row())) };
+        let left = column![self.view_canvas(), titles, row].spacing(16);
         let right: Element<'_, Message> = if editor.installing {
             self.view_install()
         } else {
@@ -423,13 +436,15 @@ impl App {
         let right = container(right).style(style::card).padding(18).width(Fill).height(Fill);
         let content = row![scrollable(left).spacing(8), right].spacing(20);
         let problem = self.service.state.and_then(service::State::problem);
+        let hint = if editor.fixed() {
+            "These pages were made elsewhere. Click a button to change what it does."
+        } else {
+            "Drag buttons to rearrange them. Click one to change it."
+        };
         Element::from(
             column![
                 row![
-                    style::heading(
-                        "Screen buttons",
-                        "Drag buttons to rearrange them. Click one to change it."
-                    ),
+                    style::heading("Screen buttons", hint),
                     iced::widget::space::horizontal(),
                     style::press("Install on keyboard…", Message::Prepare(true)).style(style::strong)
                 ]
@@ -445,8 +460,9 @@ impl App {
     fn view_canvas(&self) -> Element<'_, Message> {
         let editor = &self.pages;
         let size = page_size();
-        let pictures = editor.layout.pages.iter().enumerate().map(|(index, _)| {
-            let content: Element<'_, Message> = match &editor.pictures[index] {
+        let count = editor.layout.pages.len();
+        let picture = |index| {
+            let content: Element<'_, Message> = match editor.pictures.get(&index) {
                 Some(picture) => image(picture.clone()).width(size.width).height(size.height).into(),
                 None => text("Drawing…").style(style::muted).into(),
             };
@@ -455,11 +471,14 @@ impl App {
                 .center_y(size.height)
                 .style(|_| container::background(Color::BLACK))
                 .into()
-        });
+        };
+        let rows = (0..count)
+            .step_by(ACROSS)
+            .map(|first| row((first..count.min(first + ACROSS)).map(picture)).spacing(APART).into());
         let overlay = Overlay { layout: &editor.layout, selected: editor.selected };
-        let width = page_place(editor.layout.pages.len()).x - APART;
-        let pages =
-            stack![row(pictures).spacing(APART), Canvas::new(overlay).width(width).height(size.height)];
+        let corner = |page| page_place(page).position() + Vector::new(size.width, size.height);
+        let (width, height) = (corner(count.min(ACROSS) - 1).x, corner(count - 1).y);
+        let pages = stack![column(rows).spacing(APART), Canvas::new(overlay).width(width).height(height)];
         let problem = editor.problem.as_ref().map(|problem| text(problem).size(13).style(style::problem));
         column![pages, problem].spacing(8).into()
     }
@@ -550,22 +569,31 @@ impl App {
             (index > 0).then(|| Message::Move((page, index), (page, index - 1))),
             (index < last).then(|| Message::Move((page, index), (page, index + 1))),
         );
+        let look = (!editor.fixed()).then(|| {
+            column![
+                style::labelled("Icon", icons),
+                style::labelled("Colour", style::colors(chosen.color, &editor.color, Message::Color))
+            ]
+            .spacing(20)
+        });
+        let order = (!editor.fixed()).then(|| {
+            row![
+                style::press("Move back", earlier),
+                style::press("Move on", later),
+                iced::widget::space::horizontal(),
+                style::press("Remove button", (last > 0).then_some(Message::Remove))
+            ]
+            .spacing(8)
+        });
         scrollable(
             column![
                 style::labelled("Name", style::field("Name", &chosen.label, Message::Label)),
-                style::labelled("Icon", icons),
-                style::labelled("Colour", style::colors(chosen.color, &editor.color, Message::Color)),
+                look,
                 style::labelled(
                     "What it does",
                     column![row(kinds).spacing(6).wrap(), self.view_action(chosen, kind)].spacing(12)
                 ),
-                row![
-                    style::press("Move back", earlier),
-                    style::press("Move on", later),
-                    iced::widget::space::horizontal(),
-                    style::press("Remove button", (last > 0).then_some(Message::Remove))
-                ]
-                .spacing(8)
+                order
             ]
             .spacing(20),
         )
@@ -742,7 +770,8 @@ fn page_size() -> Size {
 /// Where a page is on the canvas.
 fn page_place(page: usize) -> Rectangle {
     let size = page_size();
-    Rectangle::new(Point::new(length(page) * (size.width + APART), 0.0), size)
+    let (column, row) = (length(page % ACROSS), length(page / ACROSS));
+    Rectangle::new(Point::new(column * (size.width + APART), row * (size.height + APART)), size)
 }
 
 /// Draws what is not part of the pages themselves, and follows the mouse.
@@ -795,7 +824,8 @@ impl canvas::Program<Message> for Overlay<'_> {
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let point = cursor.position_in(bounds)?;
                 let place = self.at(point);
-                *drag = Drag { from: place.map(|place| (place, point)), moving: false };
+                let from = place.filter(|_| self.layout.scenes.is_none()).map(|place| (place, point));
+                *drag = Drag { from, moving: false };
                 Some(Action::publish(Message::Select(place)).and_capture())
             }
             mouse::Event::ButtonReleased(mouse::Button::Left) => {
@@ -867,7 +897,7 @@ impl canvas::Program<Message> for Overlay<'_> {
         if drag.moving {
             mouse::Interaction::Grabbing
         } else if cursor.position_in(bounds).is_some_and(|point| self.at(point).is_some()) {
-            mouse::Interaction::Grab
+            if self.layout.scenes.is_some() { mouse::Interaction::Pointer } else { mouse::Interaction::Grab }
         } else {
             mouse::Interaction::default()
         }

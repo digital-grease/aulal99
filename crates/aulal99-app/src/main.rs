@@ -270,7 +270,7 @@ impl App {
                 self.refresh_icons();
             }
             Message::Drawn(draw::Reply::Page(index, result)) => match result {
-                Ok(picture) => self.pages.pictures[index] = Some(picture),
+                Ok(picture) => _ = self.pages.pictures.insert(index, picture),
                 Err(problem) => self.pages.problem = Some(problem),
             },
             Message::Drawn(draw::Reply::Icon(name, picture)) => _ = self.icons.insert(name, picture),
@@ -564,6 +564,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
 
     use aulal99::design::Painter;
+    use aulal99::layout::Scenes;
     use aulal99::service::config::Config;
     use iced::mouse;
     use iced_test::simulator::Simulator;
@@ -736,33 +737,71 @@ mod tests {
         assert!(app.board.unsent().is_empty());
     }
 
+    /// Moves the mouse from one point to another with its button held down.
+    fn drag(app: &mut App, from: (f32, f32), to: (f32, f32)) {
+        let mut window = window(app);
+        let left = iced::mouse::Button::Left;
+        window.point_at(from);
+        window.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(left))]);
+        window.point_at(to);
+        window.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position: to.into() })]);
+        window.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(left))]);
+        let messages: Vec<_> = window.into_messages().collect();
+        for message in messages {
+            _ = app.update(message);
+        }
+    }
+
+    fn labels(layout: &Layout, page: usize) -> Vec<&str> {
+        layout.pages[page].buttons.iter().map(|button| button.label.as_str()).collect()
+    }
+
+    const TERMINAL: (f32, f32) = (314.0, 220.0);
+    const BROWSER: (f32, f32) = (423.0, 220.0);
+    const SETTINGS: (f32, f32) = (665.0, 439.0);
+
     #[test]
     fn a_button_can_be_dragged_to_another_place() {
         let (mut app, _asked) = app();
-        let drag = |app: &mut App, from: (f32, f32), to: (f32, f32)| {
-            let mut window = window(app);
-            let left = iced::mouse::Button::Left;
-            window.point_at(from);
-            window.simulate([iced::Event::Mouse(mouse::Event::ButtonPressed(left))]);
-            window.point_at(to);
-            window.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position: to.into() })]);
-            window.simulate([iced::Event::Mouse(mouse::Event::ButtonReleased(left))]);
-            let messages: Vec<_> = window.into_messages().collect();
-            for message in messages {
-                _ = app.update(message);
-            }
-        };
-        let labels = |app: &App, page: usize| -> Vec<String> {
-            app.pages.layout.pages[page].buttons.iter().map(|button| button.label.clone()).collect()
-        };
-        let (terminal, browser, settings) = ((314.0, 220.0), (423.0, 220.0), (665.0, 439.0));
-        drag(&mut app, terminal, browser);
-        assert_eq!(labels(&app, 0)[..2], ["Browser", "Terminal"]);
-        drag(&mut app, terminal, settings);
-        assert_eq!(labels(&app, 1), ["Louder", "Quieter", "Browser", "Sleep"]);
+        drag(&mut app, TERMINAL, BROWSER);
+        assert_eq!(labels(&app.pages.layout, 0)[..2], ["Browser", "Terminal"]);
+        drag(&mut app, TERMINAL, SETTINGS);
+        assert_eq!(labels(&app.pages.layout, 1), ["Louder", "Quieter", "Browser", "Sleep"]);
         // A click without a drag only chooses.
-        drag(&mut app, terminal, (terminal.0 + 2.0, terminal.1));
-        assert_eq!(labels(&app, 0)[0], "Terminal");
+        drag(&mut app, TERMINAL, (TERMINAL.0 + 2.0, TERMINAL.1));
+        assert_eq!(labels(&app.pages.layout, 0)[0], "Terminal");
+    }
+
+    /// Two more pages than we can make ourselves.
+    fn made_elsewhere() -> pages::Editor {
+        let mut layout = Layout::example().unwrap();
+        layout.pages.extend(layout.pages.clone());
+        let (file, asleep) = ("pages.bin".into(), vec![2]);
+        layout.scenes = Some(Scenes { file, main: 19, sleep: 2, asleep, wake: 26, minutes: None });
+        pages::Editor::new(Some(layout)).unwrap()
+    }
+
+    #[test]
+    fn buttons_of_pages_made_elsewhere_keep_their_places() {
+        let (mut app, _asked) = app();
+        app.pages = made_elsewhere();
+        let old = app.pages.layout.clone();
+        for page in 0..old.pages.len() {
+            let picture = draw::picture(&Painter::new().preview(&old, page).unwrap());
+            _ = app.update(Message::Drawn(draw::Reply::Page(page, Ok(picture))));
+        }
+        for gone in ["Add button", "Remove button", "Remove page", "Move on", "Choose icon"] {
+            assert!(window(&app).find(gone).is_err(), "{gone}");
+        }
+        drag(&mut app, TERMINAL, BROWSER);
+        drag(&mut app, TERMINAL, SETTINGS);
+        assert_eq!(app.pages.layout, old);
+        // The third page is below the first one.
+        let third = (BROWSER.0, BROWSER.1 + 432.0);
+        drag(&mut app, third, third);
+        _ = app.update(Message::Pages(pages::Message::Label("Changed".into())));
+        assert_eq!(labels(&app.pages.layout, 2)[..3], ["Terminal", "Changed", "Files"]);
+        assert_eq!([0, 1, 3].map(|page| labels(&app.pages.layout, page) == labels(&old, page)), [true; 3]);
     }
 
     /// For looking at the app without opening it. Saves a picture of every section.
@@ -799,6 +838,10 @@ mod tests {
         app.draw_pages();
         app.refresh_icons();
         save(&mut app, "pages");
+        let usual = std::mem::replace(&mut app.pages, made_elsewhere());
+        app.draw_pages();
+        save(&mut app, "elsewhere");
+        app.pages = usual;
         for (chooser, name) in [
             (pages::Chooser::Icon, "icons"),
             (pages::Chooser::Program, "programs"),
