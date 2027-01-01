@@ -10,12 +10,14 @@ pub mod home;
 mod live;
 mod presence;
 mod scenes;
+mod silence;
 mod sound;
 mod start;
 mod taps;
 mod tray;
 pub mod weather;
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +43,9 @@ use taps::{Tap, Taps};
 const TICK: Duration = Duration::from_millis(250);
 /// How often to look whether the screen is still there.
 const SCREEN_CHECK: Duration = Duration::from_secs(1);
+/// How long to leave the screen alone after a tap. Its serial port can lock up when it is
+/// used while somebody touches the screen.
+const TOUCHED: Duration = Duration::from_secs(1);
 /// How long to leave a keyboard alone that did not answer.
 const RETRY: Duration = Duration::from_secs(15);
 /// How often the weather is sent again as if it had changed.
@@ -177,7 +182,7 @@ pub fn run() -> Result<()> {
         sleep(TICK);
     }
     if screen_connection().is_some() {
-        screen.dimmer.undo(&mut Backlight);
+        screen.dimmer.undo(&mut Backlight(&screen.silence));
     }
     Ok(())
 }
@@ -186,6 +191,7 @@ pub fn run() -> Result<()> {
 /// own pages because it turned off.
 #[derive(Default)]
 struct ScreenWatch {
+    silence: RefCell<silence::Silence>,
     starts: start::Starts,
     watch: start::Watch,
     due: Option<Instant>,
@@ -205,17 +211,20 @@ impl ScreenWatch {
         if self.due.is_some_and(|due| Instant::now() < due) && !back {
             return;
         }
+        if shared.taps.last().is_some_and(|tap| tap.elapsed() < TOUCHED) {
+            return;
+        }
         self.due = Some(Instant::now() + SCREEN_CHECK);
         let cable = screen_connection();
         let scenes = shared.scenes();
         let first = scenes.as_ref().map_or(HOME, |scenes| scenes.main);
         let slow = scenes.is_some();
-        let opened =
-            self.starts.look_now(cable.as_deref(), slow, Instant::now()) && open_first_if_dark(first);
+        let opened = self.starts.look_now(cable.as_deref(), slow, Instant::now())
+            && open_first_if_dark(&self.silence, first);
         self.unused = away.then(|| self.unused.unwrap_or_else(|| (Instant::now(), edit::sleeps_after())));
         let unused = self.unused.map_or(Duration::ZERO, |(since, _)| since.elapsed() + AWAY);
         let dim = lock(&shared.config).dim;
-        self.dimmer.update(dim, unused, cable.is_some(), &mut Backlight);
+        self.dimmer.update(dim, unused, cable.is_some(), &mut Backlight(&self.silence));
         if lock(&shared.layout).is_none() {
             return;
         }
@@ -231,22 +240,53 @@ impl ScreenWatch {
             }
         }
         if let Some(asked) = shared.taps.is_unsure(Instant::now()) {
-            ask_for_page(shared, asked);
+            ask_for_page(shared, &self.silence, asked);
         }
     }
 }
 
-/// The light of the real screen.
-struct Backlight;
+/// Asks the screen something, unless it has just been silent.
+fn ask<T>(
+    silence: &RefCell<silence::Silence>,
+    question: impl FnOnce(&mut Screen) -> Result<T, LinkError>,
+) -> Result<T, LinkError> {
+    let mut silence = silence.borrow_mut();
+    if !silence.is_over(screen_connection(), Instant::now()) {
+        return Err(LinkError::Silent);
+    }
+    let result = Screen::open().and_then(|mut screen| question(&mut screen));
+    let answered = match &result {
+        Ok(_) => true,
+        Err(e) if e.is_silence() => false,
+        // It is gone, or another program uses it.
+        Err(_) => return result,
+    };
+    match silence.note(answered, Instant::now()) {
+        Some(silence::News::LockedUp) => {
+            let text = "The keyboard's screen no longer answers over the cable. Pull out the cable, \
+                        switch the keyboard off and on, and plug it in again.";
+            eprintln!("{text}");
+            if let Err(e) = zbus::block_on(tray::notify("input-keyboard", text, -1)) {
+                eprintln!("{e:#}");
+            }
+        }
+        Some(silence::News::Back) => say!("The keyboard's screen answers again"),
+        None => {}
+    }
+    result
+}
 
-impl dim::Light for Backlight {
+/// The light of the real screen.
+struct Backlight<'a>(&'a RefCell<silence::Silence>);
+
+impl dim::Light for Backlight<'_> {
     fn get(&mut self) -> Option<u8> {
-        let words = Screen::open().and_then(|mut screen| screen.read(BRIGHTNESS, 1)).ok()?;
+        let words = ask(self.0, |screen| screen.read(BRIGHTNESS, 1)).ok()?;
         u8::try_from(*words.first()?).ok()
     }
 
     fn set(&mut self, brightness: u8) -> bool {
-        let result = Screen::open().and_then(|mut screen| screen.set_brightness(brightness));
+        let result = ask(self.0, |screen| screen.set_brightness(brightness));
         result.inspect_err(|e| eprintln!("Cannot change the screen's brightness: {e}")).is_ok()
     }
 }
@@ -267,9 +307,9 @@ impl ScreenWatch {
             sleeps_after: scenes.minutes.map_or(usual, |minutes| Duration::from_mins(minutes.into())),
             cable,
         };
-        let page = || Screen::open().and_then(|mut screen| screen.read(PAGE, 1)).ok()?.first().copied();
+        let page = || ask(&self.silence, |screen| screen.read(PAGE, 1)).ok()?.first().copied();
         let Some(page) = self.stage.next(scenes, moment, page) else { return };
-        match Screen::open().and_then(|mut screen| screen.open_page(page)) {
+        match ask(&self.silence, |screen| screen.open_page(page)) {
             Ok(()) => say!("Opened page {page} of the keyboard's screen"),
             Err(e) => eprintln!("Cannot open page {page} of the keyboard's screen: {e}"),
         }
@@ -277,8 +317,8 @@ impl ScreenWatch {
 }
 
 /// Finds out whether one of our pages is open. Only possible over the cable.
-fn ask_for_page(shared: &Shared, asked: usize) {
-    match Screen::open().and_then(|mut screen| screen.page()) {
+fn ask_for_page(shared: &Shared, silence: &RefCell<silence::Silence>, asked: usize) {
+    match ask(silence, Screen::page) {
         Ok(Some(page)) => {
             let page = usize::from(page);
             // With scenes, only the Numpad is AULA's.
@@ -293,8 +333,8 @@ fn ask_for_page(shared: &Shared, asked: usize) {
 }
 
 /// Returns whether the screen was dark and shows its first page now.
-fn open_first_if_dark(first: u8) -> bool {
-    match Screen::open().and_then(|mut screen| screen.open_first_if_dark(first)) {
+fn open_first_if_dark(silence: &RefCell<silence::Silence>, first: u8) -> bool {
+    match ask(silence, |screen| screen.open_first_if_dark(first)) {
         Ok(true) => {
             say!("The keyboard's screen had stayed dark after its start. Opened its first page");
             true
@@ -343,8 +383,8 @@ fn perform_taps(shared: &Shared, taps: &mpsc::Receiver<Tap>) {
 
 /// How long the second tap may take.
 const SECOND: Duration = Duration::from_secs(4);
-/// The finger of the first tap is still there.
-const FIRST: Duration = Duration::from_millis(250);
+/// The finger of the first tap is still there. Two quick taps are about 250 ms apart.
+const FIRST: Duration = Duration::from_millis(120);
 
 /// Lets some buttons act only when they are tapped twice, because a swipe can hit one.
 #[derive(Default)]
@@ -676,6 +716,7 @@ mod tests {
         assert_eq!([tap(3, 1_200, true), tap(3, 5_300, true), tap(3, 6_000, true)], [false, false, true]);
         assert_eq!([tap(3, 7_000, true), tap(4, 8_000, true), tap(3, 9_000, true)], [false; 3]);
         assert!(tap(1, 9_500, false) && !tap(3, 10_000, true), "another one in between");
+        assert_eq!([tap(3, 20_000, true), tap(3, 20_249, true)], [false, true], "two quick taps");
     }
 
     #[test]

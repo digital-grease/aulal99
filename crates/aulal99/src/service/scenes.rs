@@ -109,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn she_comes_once_and_leaves_when_somebody_is_back() {
+    fn a_scene_comes_once_and_ends_when_somebody_is_back() {
         play(&[
             (0, 0, true, Some(19), None),
             (60, 1, true, Some(19), None),

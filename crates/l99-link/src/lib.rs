@@ -60,3 +60,18 @@ pub enum LinkError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
+
+impl LinkError {
+    /// Whether the touchscreen is there but silent. Once its serial port has locked up,
+    /// even opening that can time out.
+    #[must_use]
+    pub fn is_silence(&self) -> bool {
+        let timed_out = std::io::ErrorKind::TimedOut;
+        match self {
+            Self::Silent | Self::NoAnswer(_) => true,
+            Self::Serial(e) => e.kind() == serialport::ErrorKind::Io(timed_out),
+            Self::Io(e) => e.kind() == timed_out,
+            _ => false,
+        }
+    }
+}

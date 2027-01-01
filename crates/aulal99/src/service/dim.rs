@@ -12,9 +12,8 @@ use std::time::Duration;
 
 use super::config::Dim;
 
-/// The keyboard can make the screen bright again when somebody touches it, and the computer
-/// does not hear of that. So look now and then, but not often: the screen's serial port can
-/// lock up.
+/// Somebody can change the brightness on the screen itself, and the computer does not hear
+/// of that. So look now and then, but not often: the screen's serial port can lock up.
 const LOOK_AGAIN: Duration = Duration::from_mins(1);
 
 /// The screen's light.

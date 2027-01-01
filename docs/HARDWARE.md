@@ -287,6 +287,10 @@ It answers variable reads, in both wired and 2.4G mode while the cable is in.
   itself and its taps went on working. ElliottSancrant reports the same on
   Windows and Ubuntu, also after taps, and found that longer gaps help. Switching
   the keyboard off and on helped.
+- It happened again on 2027-01-01, when the service changed the brightness at the
+  moment of a tap. aulal99 now leaves the port alone for a second after each tap. If
+  the screen is silent all the same, it asks less and less often, and says so after
+  half a minute.
 - While it was locked up, every `aulal99 status` took half a minute, because Linux
   waits that long for unsent data before it closes a serial port. The USB
   controller keeps trying meanwhile. A wireless mouse with its receiver on the
