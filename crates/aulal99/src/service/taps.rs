@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn the_numpad_types_unless_a_key_has_an_action() {
         let mut shown = Shown::default();
-        assert!(shown.taken().is_empty());
+        assert_eq!(shown.taken(), [0; 0]);
         shown.numpad = vec![button("7"), button("+")];
         assert_eq!(shown.taken(), [0x5F, 0x57]);
         assert_eq!(shown.tap(0x5F), Some(Tap::Numpad(button("7"))));

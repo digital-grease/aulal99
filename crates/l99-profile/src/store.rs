@@ -130,7 +130,7 @@ mod tests {
         let store = Store::new(dir.clone());
         assert_eq!(store.active().unwrap(), "default");
         assert_eq!(store.load("default").unwrap(), Profile::default());
-        assert!(store.names().unwrap().is_empty());
+        assert_eq!(store.names().unwrap(), [""; 0]);
 
         let mut profile = Profile::default();
         profile.settings.response = 4;

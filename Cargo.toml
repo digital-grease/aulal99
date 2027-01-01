@@ -18,7 +18,7 @@ l99-profile = { path = "crates/l99-profile" }
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
 # Pure Rust hidraw backend: no libudev or C hidapi to link.
-color_quant = "1.1"
+color_quant = "2"
 directories = "6"
 futures-util = { version = "0.3", default-features = false }
 hidapi = { version = "2.6", default-features = false, features = ["linux-native-basic-udev"] }
@@ -37,7 +37,7 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-signal-hook = "0.3"
+signal-hook = "0.4"
 serialport = { version = "4.10", default-features = false }
 thiserror = "2"
 toml = "1.0"
@@ -45,7 +45,7 @@ ureq = { version = "3.6", features = ["json"] }
 # Pure Rust too, without the system's libwayland.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
-# For idle time on X11, over a connection of its own in pure Rust.
+# For idle time on X11, over a connection of its own in pure Rust. The version that iced uses.
 x11rb = { version = "0.13", default-features = false, features = ["screensaver"] }
 zbus = "6.8"
 

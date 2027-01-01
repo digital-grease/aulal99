@@ -940,14 +940,14 @@ mod tests {
     fn the_overlay_matches_the_drawn_pages() {
         let layout = Layout::example().unwrap();
         let overlay = Overlay { layout: &layout, selected: None };
-        for page in 0..2 {
+        for (page, drawn) in layout.pages.iter().enumerate() {
             for (index, place) in overlay.places(page).iter().enumerate() {
                 assert_eq!(overlay.at(place.center()), Some((page, index)));
                 assert_eq!(overlay.target(place.center()), Some((page, index)));
             }
             let below = page_place(page).position() + Vector::new(136.0, 60.0);
             assert_eq!(overlay.at(below), None);
-            assert_eq!(overlay.target(below), Some((page, layout.pages[page].buttons.len())));
+            assert_eq!(overlay.target(below), Some((page, drawn.buttons.len())));
         }
         assert_eq!(overlay.target(Point::new(page_size().width + APART / 2.0, 100.0)), None);
     }

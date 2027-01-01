@@ -1,0 +1,29 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "semanticCommits": "disabled",
+  "schedule": ["before 9am on monday"],
+  "minimumReleaseAge": "7 days",
+  "internalChecksFilter": "strict",
+  "packageRules": [
+    {
+      "description": "One pull request for all small updates",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "small library updates"
+    },
+    {
+      "description": "Programs do not start with an older glibc than the one they were built with, so releases are built on an old Ubuntu on purpose",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["ubuntu"],
+      "enabled": false
+    },
+    {
+      "description": "These have to be the versions that input-linux and iced use",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["nix", "x11rb"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    }
+  ]
+}

@@ -734,7 +734,7 @@ mod tests {
         click(&mut app, "Ripples").unwrap();
         assert!(window(&app).find("Send to keyboard").is_ok());
         click(&mut app, "Discard").unwrap();
-        assert!(app.board.unsent().is_empty());
+        assert_eq!(app.board.unsent(), vec![]);
     }
 
     /// Moves the mouse from one point to another with its button held down.

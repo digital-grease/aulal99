@@ -542,9 +542,9 @@ mod tests {
     fn commands_can_arrive_in_pieces() {
         let mut read = b"take 59\nnum".to_vec();
         assert_eq!(complete(&mut read), ["take 59"]);
-        assert!(complete(&mut read).is_empty());
+        assert_eq!(complete(&mut read), [""; 0]);
         read.extend(b"-lock\ntake\n");
         assert_eq!(complete(&mut read), ["num-lock", "take"]);
-        assert!(read.is_empty());
+        assert_eq!(read, b"");
     }
 }

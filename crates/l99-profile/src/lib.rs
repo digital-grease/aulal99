@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn an_empty_profile_is_the_factory_state() {
         let profile = Profile::default();
-        assert!(profile.changes(Part::Lighting).unwrap().is_empty());
+        assert_eq!(profile.changes(Part::Lighting).unwrap(), vec![]);
         for change in profile.changes(Part::Keys).unwrap() {
             let data = table(&change);
             assert!(data[..data.len().min(574)].iter().all(|b| *b == 0), "{}", change.name());
