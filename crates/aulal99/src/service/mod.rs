@@ -383,8 +383,8 @@ fn perform_taps(shared: &Shared, taps: &mpsc::Receiver<Tap>) {
 
 /// How long the second tap may take.
 const SECOND: Duration = Duration::from_secs(4);
-/// The finger of the first tap is still there. Two quick taps are about 250 ms apart.
-const FIRST: Duration = Duration::from_millis(120);
+/// The finger of the first tap may still be there: one that bounces counts as two touches.
+const FIRST: Duration = Duration::from_millis(250);
 
 /// Lets some buttons act only when they are tapped twice, because a swipe can hit one.
 #[derive(Default)]
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!([tap(3, 1_200, true), tap(3, 5_300, true), tap(3, 6_000, true)], [false, false, true]);
         assert_eq!([tap(3, 7_000, true), tap(4, 8_000, true), tap(3, 9_000, true)], [false; 3]);
         assert!(tap(1, 9_500, false) && !tap(3, 10_000, true), "another one in between");
-        assert_eq!([tap(3, 20_000, true), tap(3, 20_249, true)], [false, true], "two quick taps");
+        assert_eq!([tap(3, 20_000, true), tap(3, 20_249, true)], [false, false], "a finger that bounces");
     }
 
     #[test]
